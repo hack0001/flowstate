@@ -112,12 +112,69 @@ export default function MotionStudio() {
   const [mounted, setMounted] = useState(false)
   useEffect(() => setMounted(true), [])
 
+  // ---- Persistence: everything autosaves to Supabase (motion_projects) ----
+  // The newest project reopens on load; edits save ~1 s after you stop typing.
+  const idRef = useRef<string | undefined>()
+  const baseline = useRef<string>('')            // snapshot last loaded/saved; equal = nothing to save
+  const latest = useRef({ content, refs, name }); latest.current = { content, refs, name }
+  const chain = useRef<Promise<void>>(Promise.resolve())
+  const [ready, setReady] = useState(false)      // true once the initial project has been loaded
+  const [saveState, setSaveState] = useState<'idle' | 'pending' | 'saving' | 'saved' | 'error'>('idle')
+  const [savedAt, setSavedAt] = useState<Date | null>(null)
+  const snap = (v: { content: unknown; refs: unknown; name: string }) => JSON.stringify(v)
+  const setId = (id: string | undefined) => { idRef.current = id; setProjectId(id) }
+
   const refresh = async () => {
     const { projects, error } = await listMotionProjects()
     setProjects(projects)
     if (error) setStatus({ msg: error, err: true })
+    return projects
   }
-  useEffect(() => { refresh() }, [])
+  useEffect(() => {
+    refresh().then(ps => {
+      if (ps[0]) applyProject(ps[0])
+      else baseline.current = snap(latest.current)
+      setReady(true)
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const persist = () => {
+    chain.current = chain.current.then(async () => {
+      const cur = latest.current
+      const s0 = snap(cur)
+      if (s0 === baseline.current) { setSaveState(st => st === 'pending' ? 'saved' : st); return }
+      setSaveState('saving')
+      const { project, error } = await saveMotionProject({ id: idRef.current, name: cur.name, template: T.id, content: cur.content, refs: cur.refs })
+      if (error || !project) { setSaveState('error'); setStatus({ msg: 'Not saved: ' + (error ?? 'unknown error'), err: true }); return }
+      baseline.current = s0
+      if (!idRef.current) { setId(project.id); refresh() }
+      else setProjects(ps => ps.map(x => x.id === project.id ? { ...x, ...project } : x))
+      setSaveState(snap(latest.current) === s0 ? 'saved' : 'pending')
+      setSavedAt(new Date()); setStatus(st => st?.err ? null : st)
+    })
+    return chain.current
+  }
+  // Autosave: debounce changes to content, attached clips and name.
+  useEffect(() => {
+    if (!ready || snap({ content, refs, name }) === baseline.current) return
+    setSaveState('pending')
+    const t = setTimeout(persist, 1000)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [content, refs, name, ready])
+  // Warn before leaving with unsaved changes.
+  useEffect(() => {
+    const h = (e: BeforeUnloadEvent) => { if (snap(latest.current) !== baseline.current) { persist(); e.preventDefault(); e.returnValue = '' } }
+    window.addEventListener('beforeunload', h)
+    return () => window.removeEventListener('beforeunload', h)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  function applyProject(p: MotionProject) {
+    const c = p.content as ShortContent, r = p.refs ?? {}
+    baseline.current = snap({ content: c, refs: r, name: p.name })
+    setContent(c); setRefs(r); setName(p.name); setId(p.id); setSaveState('saved'); setSavedAt(new Date(p.updated_at))
+  }
 
   const sc = T.scenes.find(s => s.key === scene)!
   const seek = (key: string) => {
@@ -129,29 +186,25 @@ export default function MotionStudio() {
   const inputProps = useMemo(() => ({ content }), [content])
   const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'short'
 
-  const save = async () => {
-    setSaving(true)
-    const { project, error } = await saveMotionProject({ id: projectId, name, template: T.id, content, refs })
-    setSaving(false)
-    if (error || !project) { setStatus({ msg: error ?? 'Save failed', err: true }); return }
-    setProjectId(project.id)
-    setStatus({ msg: 'Saved ' + project.name })
-    refresh()
-  }
-  const load = (p: MotionProject) => {
-    setContent(p.content as ShortContent); setRefs(p.refs ?? {}); setName(p.name); setProjectId(p.id); setShowProjects(false)
-    setStatus({ msg: 'Loaded ' + p.name })
+  const save = async () => { setSaving(true); await persist(); setSaving(false) }
+  const load = async (p: MotionProject) => {
+    await persist()                                   // never drop unsaved edits when switching
+    applyProject(p); setShowProjects(false)
+    setStatus({ msg: 'Opened ' + p.name })
   }
   const remove = async (p: MotionProject) => {
     if (!window.confirm('Delete "' + p.name + '"?')) return
     const { error } = await deleteMotionProject(p.id)
     if (error) { setStatus({ msg: error, err: true }); return }
-    if (p.id === projectId) setProjectId(undefined)
+    if (p.id === idRef.current) { setId(undefined); baseline.current = '' }
     refresh()
   }
-  const startFrom = (id: string) => {
+  // New project from a preset: saved as a new row straight away so it shows in Projects.
+  const startFrom = async (id: string) => {
+    await persist()
     const p = T.presets.find(x => x.id === id)!
-    setPresetId(id); setContent(clone(p.content)); setRefs({}); setProjectId(undefined); setName(p.name)
+    setId(undefined); baseline.current = ''
+    setPresetId(id); setContent(clone(p.content)); setRefs({}); setName(p.name + ' ' + new Date().toLocaleDateString('en-GB'))
   }
   const downloadProps = () => {
     const blob = new Blob([JSON.stringify({ content }, null, 2)], { type: 'application/json' })
@@ -178,7 +231,11 @@ export default function MotionStudio() {
         <div style={{ color:C.sec, fontSize:'0.78rem' }}>{T.name}</div>
         <div style={{ flex:1 }} />
         <input style={{ ...inputStyle, width:220 }} value={name} onChange={e => setName(e.target.value)} placeholder="Project name" />
-        <button style={btn(true)} onClick={save} disabled={saving}><Save size={14} />{saving ? 'Saving…' : projectId ? 'Save' : 'Save new'}</button>
+        <span style={{ fontSize:'0.72rem', color: saveState === 'error' ? C.red : saveState === 'saved' ? C.teal : C.sec, minWidth:120, textAlign:'right' }}>
+          {saveState === 'saving' ? 'Saving…' : saveState === 'pending' ? 'Unsaved changes…' : saveState === 'error' ? 'Not saved' :
+            saveState === 'saved' && savedAt ? `Saved ${savedAt.toLocaleTimeString('en-GB', { hour:'2-digit', minute:'2-digit' })}` : ''}
+        </span>
+        <button style={btn(true)} onClick={save} disabled={saving} title="Changes save automatically; this saves immediately"><Save size={14} />{saving ? 'Saving…' : 'Save now'}</button>
         <button style={btn()} onClick={() => setShowProjects(s => !s)}><FolderOpen size={14} />Projects ({projects.length})</button>
       </div>
 

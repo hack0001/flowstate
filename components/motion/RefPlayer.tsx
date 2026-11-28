@@ -97,7 +97,19 @@ export const RefPlayer = forwardRef<RefPlayerHandle, Props>(function RefPlayer(
   }, [loop?.start, loop?.end, isYT]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const box: React.CSSProperties = { position: 'relative', width: '100%', background: '#000', borderRadius: 10, overflow: 'hidden', ...style }
-  if (isYT) return <div style={{ ...box, aspectRatio: reference.format === 'short' ? '9 / 16' : '16 / 9' }} ref={ytHost} className="ref-yt" />
+  if (isYT) return (
+    <div style={{ ...box, aspectRatio: reference.format === 'short' ? '9 / 16' : '16 / 9' }} ref={ytHost} className="ref-yt">
+      {/* Without YouTube's own controls, a transparent layer takes the clicks so the page keeps the
+          keyboard (I / O / Enter). Clicking it plays or pauses. */}
+      {!controls && (
+        <div
+          onClick={() => { const p = yt.current; if (!p?.getPlayerState) return; if (p.getPlayerState() === 1) p.pauseVideo(); else p.playVideo() }}
+          style={{ position:'absolute', inset:0, zIndex:2, cursor:'pointer' }}
+        />
+      )}
+      <style>{`.ref-yt iframe{position:absolute;inset:0;width:100%;height:100%;z-index:1}`}</style>
+    </div>
+  )
   return (
     <div style={box}>
       {src ? (

@@ -120,7 +120,7 @@ function AddPanel({ onAdded, onClose }: { onAdded: (r: MotionReference) => void;
           ) : (
             <>
               <span style={label}>YouTube URL (video or Short)</span>
-              <input style={inputStyle} value={yt} onChange={e => setYt(e.target.value)} placeholder="https://youtube.com/shorts/…" />
+              <input style={inputStyle} value={yt} onChange={e => { setYt(e.target.value); if (parseYouTubeId(e.target.value)) setFormat(/\/shorts\//.test(e.target.value) ? 'short' : 'long') }} placeholder="https://youtube.com/shorts/…" />
             </>
           )}
         </div>
@@ -176,6 +176,12 @@ function ReferenceBank() {
   const [saving, setSaving] = useState(false)
 
   useEffect(() => setMounted(true), [])
+  // If focus ever lands inside an embedded player, hand it back so I / O / Enter keep working.
+  useEffect(() => {
+    const h = () => setTimeout(() => { const el = document.activeElement as HTMLElement | null; if (el?.tagName === 'IFRAME') { el.blur(); window.focus() } }, 0)
+    window.addEventListener('blur', h)
+    return () => window.removeEventListener('blur', h)
+  }, [])
 
   const load = useCallback(async () => {
     const [{ references, error }, { clips, error: e2 }] = await Promise.all([listReferences(), listClips()])
@@ -366,8 +372,15 @@ function ReferenceBank() {
                   <div>
                     <RefPlayer
                       key={sel.id} ref={player} reference={sel} src={sel.storage_path ? urls[sel.storage_path] : undefined}
-                      loop={loop} onTime={setT}
-                      onMeta={m => { if (!sel.duration_s && m.duration) updateReference(sel.id, { duration_s: m.duration, ...(m.width ? { width: m.width, height: m.height } : {}) }) }}
+                      loop={loop} onTime={setT} controls={sel.source !== 'youtube'}
+                      onMeta={m => {
+                        if (!m.duration) return
+                        const patch: Partial<MotionReference> = {}
+                        if (!sel.duration_s) Object.assign(patch, { duration_s: m.duration }, m.width ? { width: m.width, height: m.height } : {})
+                        // YouTube Shorts are 3 minutes max, so anything longer is long form.
+                        if (sel.source === 'youtube' && sel.format === 'short' && m.duration > 181) patch.format = 'long'
+                        if (Object.keys(patch).length) updateReference(sel.id, patch).then(({ error }) => { if (!error) setRefs(rs => rs.map(r => r.id === sel.id ? { ...r, ...patch } : r)) })
+                      }}
                     />
                     {/* Timeline with clip ranges */}
                     <Timeline duration={sel.duration_s ?? player.current?.getDuration() ?? 0} t={t} inS={inS} outS={outS} clips={selClips} onSeek={s => player.current?.seek(s)} onPick={c => setLoop({ start: c.start_s, end: c.end_s })} />
