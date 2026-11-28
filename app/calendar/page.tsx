@@ -179,7 +179,16 @@ function CalendarPageInner() {
   const [gcalByDate, setGcalByDate] = useState<Record<string, GEvent[]>>({})
   const [gcalErr, setGcalErr] = useState<string | null>(null)
   const gcalRange = weekDates[0] + '|' + weekDates[weekDates.length - 1]
+  // Tick box: turn Google Calendar off entirely (nothing fetched, nothing pushed). Remembered per browser.
+  const [gcalOn, setGcalOn] = useState(true)
+  useEffect(() => { try { if (localStorage.getItem('flowstate_gcal_enabled') === '0') setGcalOn(false) } catch {} }, [])
+  function toggleGcal(on: boolean) {
+    setGcalOn(on)
+    try { localStorage.setItem('flowstate_gcal_enabled', on ? '1' : '0') } catch {}
+    if (!on) { setGcalByDate({}); setGcalErr(null) }
+  }
   useEffect(() => {
+    if (!gcalOn) return
     const [from, to] = gcalRange.split('|')
     let cancelled = false
     fetch(`/api/gcal?from=${from}&to=${to}`)
@@ -194,11 +203,12 @@ function CalendarPageInner() {
       })
       .catch(() => { if (!cancelled) setGcalErr('Google Calendar unavailable') })
     return () => { cancelled = true }
-  }, [gcalRange])
+  }, [gcalRange, gcalOn])
 
   // Push (or remove) a task's Google event. Fire-and-forget: the task itself is
   // already saved, a failed sync just surfaces in the banner.
   function syncTask(taskId: string, action: 'push' | 'remove' = 'push') {
+    if (!gcalOn) return
     fetch('/api/gcal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, taskId }) })
       .then(async r => { if (!r.ok) setGcalErr(((await r.json().catch(() => ({}))) as { error?: string }).error ?? 'Google Calendar sync failed') })
       .catch(() => {})
@@ -814,7 +824,11 @@ function CalendarPageInner() {
         </div>
       </div>
 
-      {gcalErr && (
+      <label style={{ display:'flex', alignItems:'center', gap:'0.4rem', justifyContent:'flex-end', margin:'0 1.25rem 0.4rem', fontSize:'0.72rem', color:C.sec, cursor:'pointer' }}>
+        <input type="checkbox" checked={gcalOn} onChange={e => toggleGcal(e.target.checked)} style={{ accentColor:'#4d9fff', cursor:'pointer' }} />
+        Google Calendar sync
+      </label>
+      {gcalOn && gcalErr && (
         <div style={{ margin:'0 1.25rem 0.5rem', padding:'0.5rem 0.75rem', background:'rgba(255,184,0,0.08)', border:'1px solid rgba(255,184,0,0.25)', borderRadius:'0.6rem', color:C.amber, fontSize:'0.72rem', lineHeight:1.5 }}>
           <b>Google Calendar not syncing:</b> {gcalErr}
         </div>
