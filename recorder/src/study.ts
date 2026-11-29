@@ -27,6 +27,7 @@ import { errText, log } from './log'
 import { HISTORY_BUCKET, expandHistory, historyPath, type HistDay, type HistIndex } from '../../lib/betfair/history'
 import { pickPath, OFF } from '../../lib/betfair/insights'
 import { ladderMid, tickDown, tickUp, ticksBetween } from '../../lib/betfair/ticks'
+import { footballBenter, racingBenter, selfTest, type Deps } from './benter'
 
 const C = 0.05                                      // commission on net winnings
 const REPORT_DIR = 'reports'
@@ -348,6 +349,9 @@ async function main() {
   L.push(...lab.lines)
   const pd = priceDiscovery(signals, cut)
   L.push(...pd.lines)
+  // 8. Benter: a form model combined with the market price (and a known-answer test of the method first)
+  const deps: Deps = { backBet, layBet, pBets: (b, t) => pBets(b as Bet[], t) }
+  try { L.push('', ...selfTest(deps)); L.push(...racingBenter(runners, cut, ri(1200), ri(3600), deps)) } catch (e) { log.warn('Benter racing skipped:', errText(e)); L.push('', '### 8. Benter model', '', `Skipped: ${errText(e)}`) }
 
   // ================================================================ football
   log.info('Scout: loading football history')
@@ -400,6 +404,7 @@ async function main() {
     const dc = dixonColes(fmatches, fcut)
     L.push(...dc.lines)
     dcFound = dc.found
+    try { L.push(...footballBenter(fmatches, fcut, deps)) } catch (e) { log.warn('Benter football skipped:', errText(e)); L.push('', '### Benter model for football', '', `Skipped: ${errText(e)}`) }
   }
 
   // ================================================================ your own recordings (real back and lay prices)

@@ -123,6 +123,8 @@ sudo bash /opt/flowstate/recorder/deploy/study.sh weekly    # also every Monday 
 
 It measures every idea against the efficient price (Betfair SP for racing, the last price before kick-off for football): backing earlier only pays if the earlier price beats that, after commission. It reports racing (price 20 minutes out against SP by rank, the best time to back the favourite, steamers and drifters) and football (Over/Under 2.5, Both Teams to Score, Match Odds by entry time), then searches about 2,000 simple rules. A rule only passes if it was profitable on the earlier two-thirds of the months, stayed profitable on the later third, its price beat the efficient price steadily, and most months were up. It says how many rules would pass by luck alone, and keeps a ledger of passed systems that it re-checks every run.
 
+It also fits Bill Benter's model (`src/benter.ts`): a fundamental model of each runner's chance from form (racing) or team strength (football: Elo, recent points, rest, over-2.5 rate), combined with the market price at bet time. Each variable is tested as price + that variable against price alone, on later months only, so you see which ones add something the market hasn't priced. A known-answer test on made-up races runs first, to prove the method finds a real factor and ignores a useless one. To add a new variable later (ratings, trainer, jockey, xG), add it as a column there and it gets the same test.
+
 ## Day to day
 
 | To… | Run on the server |
