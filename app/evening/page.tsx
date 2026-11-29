@@ -12,11 +12,8 @@ const SLEEP_ITEMS = [
   { id:'mobility',  emoji:'&#129337;', label:'Mobility work',               note:'Stretches, hip flexors, shoulder rolls — 5-10 mins' },
   { id:'magnesium', emoji:'&#128138;', label:'Magnesium',                   note:'Take magnesium supplement with water' },
   { id:'oilpull',   emoji:'&#129379;', label:'Coco oil pull',               note:'1 tbsp coconut oil, swish for 10-20 mins' },
-  { id:'collagen',  emoji:'&#129379;', label:'10g Collagen',                note:'10g collagen in water — mix and drink' },
   { id:'teeth',     emoji:'&#129463;', label:'Brush teeth',                 note:'Baking soda + coconut oil — no fluoride' },
-  { id:'welsh',     emoji:'&#127988;&#917607;&#917602;&#917623;&#917612;&#917619;&#917631;', label:'Talk / Read Welsh', note:'Duolingo, reading or practice conversation' },
-  { id:'read',      emoji:'&#128218;', label:'Read / Listen 10 pages',      note:'Minimum 10 pages — book or Welsh learning' },
-  { id:'nophone',   emoji:'&#128245;', label:'No phone',                    note:'Phone face-down in another room — no scrolling' },
+  { id:'nophone',   emoji:'&#128245;', label:'No phone after 9',                   note:'Phone face-down in another room — no scrolling' },
 ]
 
 type Task = {

@@ -46,10 +46,11 @@ export async function POST(req: NextRequest) {
   const db = auth.supabase
   try {
     const { data: task } = await db.from('master_tasks')
-      .select('id,title,due_date,start_time,duration_min,status,google_event_id').eq('id', body.taskId).maybeSingle()
+      .select('*').eq('id', body.taskId).maybeSingle()
     if (!task) return NextResponse.json({ ok: true, skipped: 'task not found' })
 
-    const shouldExist = body.action === 'push' && task.status !== 'Done' && !!task.start_time && !!task.due_date
+    // no_google_sync = brought in from Google ("Move to FlowState only"): never push it back.
+    const shouldExist = body.action === 'push' && task.status !== 'Done' && !task.no_google_sync && !!task.start_time && !!task.due_date
     if (shouldExist) {
       const id = await upsertTaskEvent(task)
       if (id && id !== task.google_event_id) await db.from('master_tasks').update({ google_event_id: id }).eq('id', task.id)

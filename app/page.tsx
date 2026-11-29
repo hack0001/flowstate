@@ -12,16 +12,14 @@ import { sounds } from '@/lib/sounds'
 import { useCelebration } from '@/hooks/useCelebration'
 import { useLanguage } from '@/context/LanguageContext'
 import { type Reminder, reminderOccursOn, fetchRemindersRow } from '@/lib/reminders'
-import { calcHabitStreak, calcConsistencyPct, type StreakHabit } from '@/lib/habitStreak'
 
 import { C, DESK as D, MONO } from '@/lib/theme'
 import { Tile, Panel, ListRow, Grid } from '@/components/ui'
-import { SiteIdea, toDateStr, RankableItem, rankTop, TOP5_COLOR, HabitStreak } from '@/components/home/homeShared'
+import { SiteIdea, toDateStr, RankableItem, rankTop, TOP5_COLOR } from '@/components/home/homeShared'
 import { HomeDaysBoard } from '@/components/home/HomeDaysBoard'
 import { FocusSessionsToday } from '@/components/home/FocusSessionsToday'
 import { TodaysPhysical } from '@/components/home/TodaysPhysical'
 import { WeeklyTargets } from '@/components/home/WeeklyTargets'
-import { HabitTracker } from '@/components/home/HabitTracker'
 import { LiveClock } from '@/components/home/LiveClock'
 import { FocusCheck } from '@/components/home/FocusCheck'
 import { AddTaskModal } from '@/components/home/AddTaskModal'
@@ -85,8 +83,6 @@ export default function Home() {
   // Preview only -- full add/edit/delete lives on the dedicated /ideas page.
   const [ideas, setIdeas] = useState<SiteIdea[]>([])
   const [ideasLoading, setIdeasLoading] = useState(true)
-  const [streaks, setStreaks] = useState<HabitStreak[]>([])
-  const [consistencyPct, setConsistencyPct] = useState<number | null>(null)
   const [counts, setCounts] = useState<Record<string, number>>({})
   const [top5, setTop5] = useState<Partial<Record<'tasks'|'vault'|'etsy'|'x'|'youtube', RankableItem[]>>>({})
   const [showAddTask, setShowAddTask] = useState(false)
@@ -206,74 +202,18 @@ export default function Home() {
     setShowReminder(isWeekday && isAfternoon && !dismissed)
   }, [])
 
-  // Streaks row — active habits from the general Habit Tracker, including
-  // the Morning routine (which now auto-ticks itself when the flow
-  // finishes). Streak + consistency math is schedule-aware and shared with
-  // the Tracking page (lib/habitStreak.ts) so the two pages always agree on
-  // the same number for the same habit -- a Mon/Wed/Fri habit's own rest
-  // days no longer break its streak here just because they did on the old
-  // strict-consecutive-calendar-day math. Full completion history is
-  // fetched (not windowed) so a streak longer than a few weeks still shows
-  // its real length; this is a small personal table so that's cheap.
-  // Pulled out to a callback (not just an inline mount effect) so it can
-  // also be re-run on demand -- see the 'flowstate:routine-complete' /
-  // 'flowstate:evening-complete' listener below.
-  const loadStreaks = useCallback(() => {
-    Promise.all([
-      supabase.from('habits').select('id,title,emoji,color,schedule_type,schedule_days,schedule_time,created_at').eq('active', true).order('sort_order'),
-      supabase.from('habit_completions').select('habit_id,completed_date'),
-    ]).then(([{ data: habits, error: habitsErr }, { data: completions, error: compErr }]) => {
-      if (habitsErr) console.error('[home streaks] habits query failed', habitsErr.message)
-      if (compErr) console.error('[home streaks] completions query failed', compErr.message)
-      const byHabit = new Map<string, Set<string>>()
-      for (const c of (completions ?? []) as { habit_id: string; completed_date: string }[]) {
-        if (!byHabit.has(c.habit_id)) byHabit.set(c.habit_id, new Set())
-        byHabit.get(c.habit_id)!.add(c.completed_date)
-      }
-      const habitRows = (habits ?? []) as (StreakHabit & { title: string; emoji: string; color: string })[]
-      // Per-habit try/catch so one malformed row (e.g. a bad created_at)
-      // can't silently zero out every other habit's streak too.
-      const rows = habitRows
-        .map(h => {
-          let streak = 0
-          try { streak = calcHabitStreak(h, byHabit.get(h.id) ?? new Set()) }
-          catch (e) { console.error('[home streaks] calc failed for habit', h.id, e) }
-          return { id: h.id, title: h.title, emoji: h.emoji, color: h.color, streak }
-        })
-        .filter(h => h.streak > 0)
-        .sort((a, b) => b.streak - a.streak)
-        .slice(0, 6)
-      setStreaks(rows)
-
-      // Unified consistency score — % of SCHEDULED habit-days actually
-      // completed over the trailing 7 days. Schedule-aware for the same
-      // reason streaks are: a habit's own off-days shouldn't count against
-      // it in the denominator.
-      try { setConsistencyPct(calcConsistencyPct(habitRows, byHabit, 7)) }
-      catch (e) { console.error('[home streaks] consistency calc failed', e) }
-    }).catch(e => console.error('[home streaks] load failed', e))
-  }, [])
-
-  useEffect(() => { loadStreaks() }, [loadStreaks])
-
-  // Same-tab client-side navigation (router.push) back to Home doesn't
-  // always trigger a fresh mount or a visibilitychange/focus event -- so
-  // completing the morning/evening routine on its own page and clicking
-  // back here can leave the CTA, header chip, and streaks all showing
-  // stale "not done yet" state until a manual reload. Morning/evening pages
-  // dispatch these events the moment they actually finish writing
-  // completion, and Home listens for them the whole time it's mounted
-  // (even while another route is showing on top of it), so the fresh state
-  // is already loaded by the time you navigate back.
+  // Same-tab client-side navigation back to Home doesn't always remount, so
+  // the morning/evening pages dispatch these events when they finish and Home
+  // reloads its state straight away.
   useEffect(() => {
-    const onRoutineComplete = () => { loadData(); loadStreaks() }
+    const onRoutineComplete = () => { loadData() }
     window.addEventListener('flowstate:routine-complete', onRoutineComplete)
     window.addEventListener('flowstate:evening-complete', onRoutineComplete)
     return () => {
       window.removeEventListener('flowstate:routine-complete', onRoutineComplete)
       window.removeEventListener('flowstate:evening-complete', onRoutineComplete)
     }
-  }, [loadData, loadStreaks])
+  }, [loadData])
 
   // Top 5 per workflow — direct read of each workflow's own priority_lists
   // order (the same list its own Priority View drag-reorders), independent
@@ -465,8 +405,6 @@ export default function Home() {
   const isEveningReady = h >= 20 && !eveningDone
   const routeFor = (s: DailyPlanSection) => (s === 'youtube' ? 'content' : s)
   const n = (k: string) => counts[k] ?? 0
-  // The habit tracker lives on this page now (no separate Tracking tab).
-  const goHabits = () => document.getElementById('habits')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 
   // Thin wrappers over the shared templates in components/ui.
   const tile = (label: string, value: string, sub: string, color: string, onClick?: () => void) =>
@@ -485,7 +423,7 @@ export default function Home() {
     )
 
   const panel = (title: string, color: string, note: string, route: string, body: ReactNode) =>
-    <Panel key={title} title={title} color={color} note={note} onTitleClick={() => route === 'habits' ? goHabits() : navTo(route)}>{body}</Panel>
+    <Panel key={title} title={title} color={color} note={note} onTitleClick={() => navTo(route)}>{body}</Panel>
 
   // One-line "what to do right now" bar.
   const nextUp = !routineDone
@@ -559,8 +497,6 @@ export default function Home() {
               {tile('X / Social', String(n('x')), 'ideas to post', n('x') ? TOP5_COLOR.x : D.teal, () => navTo('x'))}
               {tile('Vault', String(n('vault')), 'to read', n('vault') ? TOP5_COLOR.vault : D.teal, () => navTo('vault'))}
               {tile('Site ideas', String(ideas.length), 'parked', D.vio, () => navTo('ideas'))}
-              {tile('Consistency', consistencyPct !== null ? consistencyPct + '%' : '—', 'habits, 7 days', consistencyPct === null ? D.dim : consistencyPct >= 80 ? D.teal : consistencyPct >= 50 ? D.amb : D.red, goHabits)}
-              {tile('Best streak', streaks[0] ? streaks[0].streak + 'd' : '—', streaks[0] ? streaks[0].title : 'none yet', D.amb, goHabits)}
             </Grid>
 
             {/* Top 3 in each */}
@@ -572,15 +508,12 @@ export default function Home() {
               {panel('Vault', TOP5_COLOR.vault, n('vault') + ' to read', 'vault', renderList('vault'))}
               {panel('Site ideas', D.vio, ideas.length + ' parked', 'ideas',
                 rows(ideas.slice(0, 3).map(i => ({ id: i.id, title: i.title })), D.vio, () => navTo('ideas')))}
-              {panel('Streaks', D.amb, 'habits', 'habits',
-                rows(streaks.slice(0, 3).map(s => ({ id: s.id, title: (s.emoji ? s.emoji + ' ' : '') + s.title, badge: s.streak + 'd' })), D.amb, goHabits))}
             </Grid>
           </>
         )}
       </div>
 
-      {/* Below the fold: habits first, then detail */}
-      {!loading && wrap(<HabitTracker />, 'habits')}
+      {/* Below the fold: detail */}
       {!loading && <TodaysPhysical />}
       {!loading && <FocusSessionsToday />}
       {!loading && wrap(<HomeDaysBoard refreshKey={taskRefresh} />, 'board')}

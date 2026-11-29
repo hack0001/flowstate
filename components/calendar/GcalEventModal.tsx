@@ -7,8 +7,9 @@ import { GEvent, GCAL_COLOR, minutesToHHMM, hhmmToMinutes } from '@/lib/calendar
 // Edit / delete one of your Google Calendar events from inside FlowState.
 // Saving writes straight to Google (via /api/gcal) -- the Calendar page updates
 // its own copy at the same time, so both stay in step.
-export function GcalEventModal({ event, onSave, onDelete, onClose }: {
+export function GcalEventModal({ event, onSave, onDelete, onImport, onClose }: {
   event: GEvent
+  onImport: () => void
   onSave: (patch: { title: string; date: string; startMin?: number; endMin?: number }) => void
   onDelete: () => void
   onClose: () => void
@@ -47,7 +48,12 @@ export function GcalEventModal({ event, onSave, onDelete, onClose }: {
         </div>
       )}
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '1.25rem' }}>
+      <button onClick={() => { if (window.confirm('Move this into FlowState only? It becomes a FlowState task and is deleted from Google Calendar.')) onImport() }}
+        style={{ width: '100%', marginTop: '1.1rem', padding: '0.55rem', background: 'rgba(0,255,136,0.08)', border: '1px solid rgba(0,255,136,0.3)', borderRadius: '0.5rem', color: C.green, cursor: 'pointer', fontFamily: 'inherit', fontSize: '0.78rem', fontWeight: 700 }}>
+        Move to FlowState only (delete from Google)
+      </button>
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.9rem' }}>
         <button onClick={() => { if (window.confirm('Delete this event from Google Calendar?')) onDelete() }}
           style={{ padding: '0.5rem 0.8rem', background: 'transparent', border: '1px solid ' + C.red + '66', borderRadius: '0.5rem', color: C.red, cursor: 'pointer', fontFamily: 'inherit', fontSize: '0.78rem' }}>Delete</button>
         {event.link && (

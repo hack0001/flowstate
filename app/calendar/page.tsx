@@ -234,6 +234,20 @@ function CalendarPageInner() {
     gcalWrite({ action: 'event-update', eventId: g.id, title: p.title, date: p.date, allDay: g.allDay, startMin: p.startMin, endMin: p.endMin })
     setEditingGcal(null)
   }
+  // Bring a Google event into FlowState only: create the task first, and only
+  // once that has saved delete the Google event (so a failure can't lose it).
+  async function importGcal(g: GEvent) {
+    const start = g.startMin
+    const { data, error } = await supabase.from('master_tasks').insert({
+      title: g.title, due_date: g.date, task_type: 'Quick Task', status: 'Not started',
+      start_time: start !== null ? minutesToHHMM(start) : null,
+      duration_min: start !== null && g.endMin !== null ? g.endMin - start : null,
+      no_google_sync: true,
+    }).select().single()
+    if (error || !data) { setGcalErr('Could not move it into FlowState: ' + (error?.message ?? 'unknown error') + ' (have you run migration 062?)'); return }
+    setWeekTasks(prev => ({ ...prev, [g.date]: [...(prev[g.date] ?? []), data as Task] }))
+    deleteGcal(g)
+  }
   function deleteGcal(g: GEvent) {
     setGcalByDate(prev => ({ ...prev, [g.date]: (prev[g.date] ?? []).filter(e => e.id !== g.id) }))
     gcalWrite({ action: 'event-delete', eventId: g.id })
@@ -847,9 +861,6 @@ function CalendarPageInner() {
           <button onClick={() => router.push('/morning')} style={{ display:'flex', alignItems:'center', gap:'0.35rem', padding:'0.45rem 0.875rem', background:'rgba(255,184,0,0.1)', border:'1px solid rgba(255,184,0,0.3)', borderRadius:'0.75rem', color:C.amber, cursor:'pointer', fontFamily:'inherit', fontSize:'0.8rem', fontWeight:700 }}>
             <Sun size={12} />Morning
           </button>
-          <button onClick={() => router.push('/#habits')} style={{ display:'flex', alignItems:'center', gap:'0.35rem', padding:'0.45rem 0.875rem', background:'rgba(139,92,246,0.08)', border:'1px solid rgba(139,92,246,0.25)', borderRadius:'0.75rem', color:'#8b5cf6', cursor:'pointer', fontFamily:'inherit', fontSize:'0.8rem', fontWeight:700 }}>
-            &#128293; Tracking
-          </button>
           <button onClick={handleOrganiseOverdue} disabled={overdueLoading} style={{ display:'flex', alignItems:'center', gap:'0.35rem', padding:'0.45rem 0.875rem', background:'rgba(255,68,68,0.08)', border:'1px solid rgba(255,68,68,0.25)', borderRadius:'0.75rem', color:C.red, cursor:overdueLoading?'wait':'pointer', fontFamily:'inherit', fontSize:'0.8rem', fontWeight:700, opacity:overdueLoading?0.6:1 }}>
             &#128467; {overdueLoading ? 'Loading...' : 'Organise'}
           </button>
@@ -1237,7 +1248,7 @@ function CalendarPageInner() {
       {/* Reminder form modal */}
       {<ReminderModal showReminderModal={showReminderModal} setShowReminderModal={setShowReminderModal} setEditingReminder={setEditingReminder} reminderDraft={reminderDraft} editingReminder={editingReminder} setReminderDraft={setReminderDraft} saveReminder={saveReminder} deleteReminder={deleteReminder} />}
 
-      {editingGcal && <GcalEventModal key={editingGcal.id} event={editingGcal} onSave={p => saveGcal(editingGcal, p)} onDelete={() => deleteGcal(editingGcal)} onClose={() => setEditingGcal(null)} />}
+      {editingGcal && <GcalEventModal key={editingGcal.id} event={editingGcal} onSave={p => saveGcal(editingGcal, p)} onDelete={() => deleteGcal(editingGcal)} onImport={() => importGcal(editingGcal)} onClose={() => setEditingGcal(null)} />}
 
       {/* Hover tooltip — full schedule item, fixed-position so the day column's own overflow can't clip it */}
       {hoverTip && (
