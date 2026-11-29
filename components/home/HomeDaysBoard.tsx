@@ -120,6 +120,9 @@ export function HomeDaysBoard({ refreshKey }: { refreshKey?: number }) {
   const [durationDraft, setDurationDraft] = useState(30)
   const [editingTitleId, setEditingTitleId] = useState<string | null>(null)
   const [titleDraft, setTitleDraft] = useState('')
+  const [hideReminders, setHideReminders] = useState(false)
+  useEffect(() => { try { setHideReminders(localStorage.getItem('flowstate_home_hide_reminders') === '1') } catch {} }, [])
+  const toggleReminders = () => setHideReminders(h => { const n = !h; try { localStorage.setItem('flowstate_home_hide_reminders', n ? '1' : '0') } catch {} return n })
 
   const load = useCallback(async () => {
     // Each source is fetched independently -- if reminders or habit_blocks
@@ -531,8 +534,11 @@ export function HomeDaysBoard({ refreshKey }: { refreshKey?: number }) {
           {sched.map(renderEntry)}
           {rem.length > 0 && (
             <>
-              <p style={{ fontSize:'0.58rem', fontWeight:800, letterSpacing:'0.1em', textTransform:'uppercase', color:C.muted, margin:'0.45rem 0 0.1rem', paddingTop:'0.35rem', borderTop:'1px dashed '+C.border }}>Reminders</p>
-              {rem.map(renderEntry)}
+              <button type="button" onClick={toggleReminders} style={{ display:'flex', alignItems:'center', gap:'0.3rem', width:'100%', background:'none', border:'none', borderTop:'1px dashed '+C.border, margin:'0.45rem 0 0.1rem', padding:'0.35rem 0 0', cursor:'pointer', fontFamily:'inherit', fontSize:'0.58rem', fontWeight:800, letterSpacing:'0.1em', textTransform:'uppercase', color:C.muted, textAlign:'left' }}>
+                <ChevronRight size={10} style={{ transform: hideReminders ? 'none' : 'rotate(90deg)', transition:'transform 0.1s' }} />
+                Reminders ({rem.length}){hideReminders ? ' — hidden' : ''}
+              </button>
+              {!hideReminders && rem.map(renderEntry)}
             </>
           )}
         </div>
