@@ -11,6 +11,7 @@ import { GEvent, MONTHS, DAY_ABBR, Task, HoverTip, OrgMove, OverdueMove, HabitBl
 import { TaskCard } from '@/components/calendar/TaskCard'
 import { TimelineBlock } from '@/components/calendar/TimelineBlock'
 import { TimelineDay } from '@/components/calendar/TimelineDay'
+import { GcalEventModal } from '@/components/calendar/GcalEventModal'
 import { QuickAdd } from '@/components/calendar/QuickAdd'
 import { OrganiseModal } from '@/components/calendar/OrganiseModal'
 import { OverdueModal } from '@/components/calendar/OverdueModal'
@@ -181,6 +182,8 @@ function CalendarPageInner() {
   const gcalRange = weekDates[0] + '|' + weekDates[weekDates.length - 1]
   // Tick box: turn Google Calendar off entirely (nothing fetched, nothing pushed). Remembered per browser.
   const [gcalOn, setGcalOn] = useState(true)
+  const [gcalKey, setGcalKey] = useState(0)            // bump to force a re-fetch
+  const [editingGcal, setEditingGcal] = useState<GEvent | null>(null)
   useEffect(() => { try { if (localStorage.getItem('flowstate_gcal_enabled') === '0') setGcalOn(false) } catch {} }, [])
   function toggleGcal(on: boolean) {
     setGcalOn(on)
@@ -203,7 +206,39 @@ function CalendarPageInner() {
       })
       .catch(() => { if (!cancelled) setGcalErr('Google Calendar unavailable') })
     return () => { cancelled = true }
-  }, [gcalRange, gcalOn])
+  }, [gcalRange, gcalOn, gcalKey])
+
+  // ---- Editing Google's own events (blue blocks) ----
+  // Optimistic: the local copy updates at once, Google is written in the
+  // background, and a failure re-fetches so what you see is always Google's truth.
+  function gcalWrite(body: Record<string, unknown>) {
+    fetch('/api/gcal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(async r => { if (!r.ok) { setGcalErr(((await r.json().catch(() => ({}))) as { error?: string }).error ?? 'Google Calendar edit failed'); setGcalKey(k => k + 1) } })
+      .catch(() => setGcalKey(k => k + 1))
+  }
+  function patchGcalLocal(g: GEvent, patch: Partial<GEvent>) {
+    setGcalByDate(prev => {
+      const next: Record<string, GEvent[]> = { ...prev }
+      next[g.date] = (next[g.date] ?? []).filter(e => e.id !== g.id)
+      const moved = { ...g, ...patch }
+      next[moved.date] = [...(next[moved.date] ?? []), moved]
+      return next
+    })
+  }
+  function commitGcalTime(g: GEvent, startMin: number, durationMin: number) {
+    patchGcalLocal(g, { startMin, endMin: startMin + durationMin })
+    gcalWrite({ action: 'event-update', eventId: g.id, date: g.date, startMin, endMin: startMin + durationMin })
+  }
+  function saveGcal(g: GEvent, p: { title: string; date: string; startMin?: number; endMin?: number }) {
+    patchGcalLocal(g, { title: p.title, date: p.date, ...(g.allDay ? {} : { startMin: p.startMin ?? g.startMin, endMin: p.endMin ?? g.endMin }) })
+    gcalWrite({ action: 'event-update', eventId: g.id, title: p.title, date: p.date, allDay: g.allDay, startMin: p.startMin, endMin: p.endMin })
+    setEditingGcal(null)
+  }
+  function deleteGcal(g: GEvent) {
+    setGcalByDate(prev => ({ ...prev, [g.date]: (prev[g.date] ?? []).filter(e => e.id !== g.id) }))
+    gcalWrite({ action: 'event-delete', eventId: g.id })
+    setEditingGcal(null)
+  }
 
   // Push (or remove) a task's Google event. Fire-and-forget: the task itself is
   // already saved, a failed sync just surfaces in the banner.
@@ -458,6 +493,12 @@ function CalendarPageInner() {
   // first rather than silently rewriting the recurrence.
   async function onMoveItemDay(block: TLBlock, fromDate: string, newDate: string) {
     if (fromDate === newDate) return
+    if (block.kind === 'gcal' && block.gcal) {
+      const g = block.gcal
+      patchGcalLocal(g, { date: newDate })
+      gcalWrite({ action: 'event-update', eventId: g.id, date: newDate, allDay: g.allDay, startMin: g.startMin ?? undefined, endMin: g.endMin ?? undefined })
+      return
+    }
     if (block.kind === 'task' && block.task) {
       const task = block.task
       setWeekTasks(prev => {
@@ -1152,6 +1193,8 @@ function CalendarPageInner() {
                   reminders={dateReminders}
                   habits={dateHabits}
                   gcal={gcalByDate[date] ?? []}
+                  onCommitGcal={commitGcalTime}
+                  onOpenGcal={setEditingGcal}
                   isToday={date === todayStr}
                   isPast={date < todayStr}
                   pxPerMin={tlPxPerMin}
@@ -1193,6 +1236,8 @@ function CalendarPageInner() {
 
       {/* Reminder form modal */}
       {<ReminderModal showReminderModal={showReminderModal} setShowReminderModal={setShowReminderModal} setEditingReminder={setEditingReminder} reminderDraft={reminderDraft} editingReminder={editingReminder} setReminderDraft={setReminderDraft} saveReminder={saveReminder} deleteReminder={deleteReminder} />}
+
+      {editingGcal && <GcalEventModal key={editingGcal.id} event={editingGcal} onSave={p => saveGcal(editingGcal, p)} onDelete={() => deleteGcal(editingGcal)} onClose={() => setEditingGcal(null)} />}
 
       {/* Hover tooltip — full schedule item, fixed-position so the day column's own overflow can't clip it */}
       {hoverTip && (

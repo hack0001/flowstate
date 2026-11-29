@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/supabaseServer'
-import { listEvents, upsertTaskEvent, deleteEvent } from '@/lib/googleCalendar'
+import { listEvents, upsertTaskEvent, updateEvent, deleteEvent } from '@/lib/googleCalendar'
 
 // Google Calendar sync endpoints for the Calendar page.
 //   GET  ?from=YYYY-MM-DD&to=YYYY-MM-DD       -> Google events in range (read-only blocks)
@@ -24,7 +24,24 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const auth = await requireUser()
   if (!auth.ok) return auth.response
-  const body = await req.json().catch(() => ({})) as { action?: string; taskId?: string }
+  const body = await req.json().catch(() => ({})) as {
+    action?: string; taskId?: string
+    eventId?: string; title?: string; date?: string; startMin?: number; endMin?: number; allDay?: boolean
+  }
+
+  // Edits to Google's OWN events (the blue blocks): { action:'event-update' | 'event-delete', eventId, ... }
+  if (body.action === 'event-update' || body.action === 'event-delete') {
+    if (!body.eventId) return NextResponse.json({ error: 'Missing eventId.' }, { status: 400 })
+    if (body.date && !DATE.test(body.date)) return NextResponse.json({ error: 'Bad date.' }, { status: 400 })
+    try {
+      if (body.action === 'event-delete') await deleteEvent(body.eventId)
+      else await updateEvent(body.eventId, { title: body.title, date: body.date, startMin: body.startMin, endMin: body.endMin, allDay: body.allDay })
+      return NextResponse.json({ ok: true })
+    } catch (e) {
+      return NextResponse.json({ error: e instanceof Error ? e.message : 'Google Calendar error' }, { status: 502 })
+    }
+  }
+
   if (!body.taskId) return NextResponse.json({ error: 'Missing taskId.' }, { status: 400 })
   const db = auth.supabase
   try {

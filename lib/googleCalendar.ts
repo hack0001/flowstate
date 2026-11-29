@@ -94,6 +94,23 @@ export async function upsertTaskEvent(t: PushTask): Promise<string | null> {
   return (await res.json()).id as string
 }
 
+/** Edit a Google event the user owns (title and/or timing). Dates are YYYY-MM-DD, times minutes-from-midnight. */
+export async function updateEvent(eventId: string, p: { title?: string; date?: string; startMin?: number; endMin?: number; allDay?: boolean }): Promise<void> {
+  const body: Record<string, unknown> = {}
+  if (p.title !== undefined) body.summary = p.title
+  if (p.date && p.allDay) {
+    const next = new Date(new Date(p.date + 'T00:00:00Z').getTime() + 86400000).toISOString().slice(0, 10)
+    body.start = { date: p.date }; body.end = { date: next }
+  } else if (p.date && p.startMin !== undefined && p.endMin !== undefined) {
+    const hhmm = (m: number) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0') + ':00'
+    const end = Math.min(Math.max(p.endMin, p.startMin + 5), 24 * 60 - 1)
+    body.start = { dateTime: `${p.date}T${hhmm(p.startMin)}`, timeZone: CAL_TZ }
+    body.end = { dateTime: `${p.date}T${hhmm(end)}`, timeZone: CAL_TZ }
+  }
+  const res = await gfetch('/events/' + encodeURIComponent(eventId), { method: 'PATCH', body: JSON.stringify(body) })
+  if (!res.ok) await fail(res, 'edit')
+}
+
 export async function deleteEvent(eventId: string): Promise<void> {
   const res = await gfetch('/events/' + encodeURIComponent(eventId), { method: 'DELETE' })
   if (!res.ok && res.status !== 404 && res.status !== 410) await fail(res, 'delete')

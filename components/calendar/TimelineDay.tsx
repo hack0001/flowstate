@@ -13,7 +13,7 @@ import { TimelineBlock } from '@/components/calendar/TimelineBlock'
 // above the grid for reminders/habits with no parseable time.
 export function TimelineDay({
   date, tasks, reminders, habits, gcal = [], isToday, isPast, pxPerMin,
-  onCommitTask, onCommitReminder, onCommitHabit, onMoveItemDay, onOpenTask, onOpenReminder, onOpenHabit, onHoverTask, onHoverGeneric, onHoverEnd, onCreateAt,
+  onCommitGcal, onOpenGcal, onCommitTask, onCommitReminder, onCommitHabit, onMoveItemDay, onOpenTask, onOpenReminder, onOpenHabit, onHoverTask, onHoverGeneric, onHoverEnd, onCreateAt,
 }: {
   date: string
   tasks: Task[]
@@ -23,6 +23,8 @@ export function TimelineDay({
   isToday: boolean
   isPast: boolean
   pxPerMin: number
+  onCommitGcal: (g: GEvent, startMin: number, durationMin: number) => void
+  onOpenGcal: (g: GEvent) => void
   onCommitTask: (task: Task, startMin: number, durationMin: number) => void
   onCommitReminder: (r: Reminder, startMin: number, durationMin: number) => void
   onCommitHabit: (h: HabitBlock, startMin: number, durationMin: number) => void
@@ -89,8 +91,8 @@ export function TimelineDay({
       {anytimeItems.length > 0 && (
         <div style={{ padding:'0.3rem 0.4rem', borderBottom:'1px solid '+C.border, background:'rgba(255,255,255,0.015)', display:'flex', flexDirection:'column', gap:'0.2rem' }}>
           {anytimeItems.map((it, i) => it.kind === 'gcal' ? (
-            <div key={'ag'+i} onClick={() => { if (it.g.link) window.open(it.g.link, '_blank', 'noopener') }}
-              title="Google Calendar (all day)"
+            <div key={'ag'+i} onClick={() => onOpenGcal(it.g)}
+              title="Google Calendar (all day) - click to edit"
               style={{ display:'flex', alignItems:'center', gap:'0.25rem', padding:'0.12rem 0.3rem', borderRadius:'0.3rem', background:GCAL_COLOR+'18', border:'1px solid '+GCAL_COLOR+'40', cursor:'pointer' }}>
               <span style={{ fontSize:'0.58rem', fontWeight:600, color:GCAL_COLOR, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{'📅 ' + it.g.title}</span>
             </div>
@@ -141,6 +143,7 @@ export function TimelineDay({
                   b.kind === 'task' && b.task ? (start, duration) => onCommitTask(b.task!, start, duration)
                   : b.kind === 'reminder' && b.reminder ? (start, duration) => onCommitReminder(b.reminder!, start, duration)
                   : b.kind === 'habit' && b.habit ? (start, duration) => onCommitHabit(b.habit!, start, duration)
+                  : b.kind === 'gcal' && b.gcal ? (start, duration) => onCommitGcal(b.gcal!, start, duration)
                   : undefined
                 }
                 onMoveDay={newDate => onMoveItemDay(b, date, newDate)}
@@ -148,7 +151,7 @@ export function TimelineDay({
                   if (b.kind === 'task' && b.task) onOpenTask(b.task)
                   else if (b.kind === 'reminder' && b.reminder) onOpenReminder(b.reminder)
                   else if (b.kind === 'habit' && b.habit) onOpenHabit(b.habit)
-                  else if (b.kind === 'gcal' && b.gcal?.link) window.open(b.gcal.link, '_blank', 'noopener')
+                  else if (b.kind === 'gcal' && b.gcal) onOpenGcal(b.gcal)
                 }}
                 onHover={e => b.kind === 'task' && b.task ? onHoverTask(e, b.task) : onHoverGeneric(e, b.color, b.title, [fmtHour12(b.start) + ' · ' + b.duration + 'min'])}
                 onHoverEnd={onHoverEnd}
