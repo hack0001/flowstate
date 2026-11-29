@@ -516,11 +516,14 @@ export default function Home() {
       {/* Below the fold: detail */}
       {!loading && <TodaysPhysical />}
       {!loading && <FocusSessionsToday />}
-      {!loading && wrap(<HomeDaysBoard refreshKey={taskRefresh} />, 'board')}
-      {!loading && wrap(<>
-        <p style={{ fontSize:10, letterSpacing:'.16em', textTransform:'uppercase', color:D.mut, margin:'0 0 8px' }}>This week&apos;s targets</p>
-        <WeeklyTargets />
-      </>, 'targets')}
+      {!loading && wrap(
+        <div style={{ display:'flex', gap:16, alignItems:'flex-start', flexWrap:'wrap' }}>
+          <div style={{ flex:'1 1 520px', minWidth:0 }}><HomeDaysBoard refreshKey={taskRefresh} /></div>
+          <aside style={{ flex:'0 0 220px', width:220, maxWidth:'100%' }}>
+            <p style={{ fontSize:10, letterSpacing:'.16em', textTransform:'uppercase', color:D.mut, margin:'0 0 8px' }}>This week&apos;s targets</p>
+            <WeeklyTargets />
+          </aside>
+        </div>, 'board')}
 
       {showAddTask && <AddTaskModal onClose={() => setShowAddTask(false)} onAdded={() => setTaskRefresh(k => k + 1)} />}
       {showFocusCheck && <FocusCheck onProceed={proceedToFocus} onClose={() => setShowFocusCheck(false)} />}

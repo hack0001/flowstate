@@ -26,7 +26,7 @@ import { toDateStr } from '@/components/home/homeShared'
 // (same list /tasks drag-reorders) so reordering here still syncs. Complete
 // / add / reschedule / retime / move-day all write straight to Supabase --
 // cross-device.
-export const HOME_DAYS_COUNT = 5
+export const HOME_DAYS_COUNT = 2
 
 // Same duration options as Calendar's own time editor (app/calendar/page.tsx)
 // -- kept as a small local literal rather than a shared import since it's a
@@ -344,6 +344,20 @@ export function HomeDaysBoard({ refreshKey }: { refreshKey?: number }) {
     await supabase.from('master_tasks').update({ title: trimmed }).eq('id', task.id)
   }
 
+  // Quick "push it later" chips for the inline time editor: shifts from the
+  // task's current time (or from now, rounded up to 15 min, if it has none).
+  function laterChips(task: HomeTask): { label: string; time: string }[] {
+    const base = homeMinutesFromHHMM(task.start_time) ?? Math.ceil((new Date().getHours() * 60 + new Date().getMinutes()) / 15) * 15
+    const fmt = (m: number) => { const x = Math.min(m, 23 * 60 + 45); return String(Math.floor(x / 60)).padStart(2, '0') + ':' + String(x % 60).padStart(2, '0') }
+    return [
+      { label: '+30 min', time: fmt(base + 30) },
+      { label: '+1 hour', time: fmt(base + 60) },
+      { label: '+2 hours', time: fmt(base + 120) },
+      { label: '6pm', time: '18:00' },
+      { label: '8pm', time: '20:00' },
+    ]
+  }
+
   function Column({ label, dateLabel, dueDate, entries }: { label: string; dateLabel: string; dueDate: string; entries: HomeDayEntry[] }) {
     const isColumnOver = dragOverDay === dueDate
     const isToday = dueDate === todayStr
@@ -354,16 +368,16 @@ export function HomeDaysBoard({ refreshKey }: { refreshKey?: number }) {
         onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node) && dragOverDay === dueDate) setDragOverDay(null) }}
         onDrop={e => handleColumnDrop(e, dueDate, taskEntries)}
         style={{
-          borderRadius:'0.875rem', padding:'0.65rem', background: isColumnOver ? C.cyan+'0c' : C.card,
+          borderRadius:'0.45rem', padding:'0.45rem', background: isColumnOver ? C.cyan+'0c' : C.card,
           border:'1px solid '+(isColumnOver ? C.cyan+'60' : isToday ? C.cyan+'40' : C.border),
           boxShadow: isToday ? '0 0 0 1px '+C.cyan+'15' : 'none',
           transition:'background 0.1s,border-color 0.1s', display:'flex', flexDirection:'column', minWidth:0,
         }}>
-        <div style={{ display:'flex', alignItems:'baseline', justifyContent:'space-between', gap:'0.4rem', marginBottom:'0.55rem', paddingBottom:'0.5rem', borderBottom:'1px solid '+C.border }}>
+        <div style={{ display:'flex', alignItems:'baseline', justifyContent:'space-between', gap:'0.4rem', marginBottom:'0.35rem', paddingBottom:'0.3rem', borderBottom:'1px solid '+C.border }}>
           <p style={{ fontSize:'0.72rem', fontWeight:800, letterSpacing:'0.04em', textTransform:'uppercase', color: isToday ? C.cyan : C.text, margin:0 }}>{label}</p>
           <p style={{ fontSize:'0.64rem', color:C.muted, margin:0, flexShrink:0 }}>{dateLabel}</p>
         </div>
-        <div style={{ display:'flex', flexDirection:'column', gap:'0.35rem' }}>
+        <div style={{ display:'flex', flexDirection:'column', gap:'0.2rem' }}>
           {entries.length === 0 && (
             <p style={{ fontSize:'0.75rem', color:C.muted, margin:'0 0 0.25rem' }}>Nothing scheduled.</p>
           )}
@@ -376,12 +390,12 @@ export function HomeDaysBoard({ refreshKey }: { refreshKey?: number }) {
                   onClick={() => router.push('/calendar')}
                   title="Open Calendar to edit"
                   style={{
-                    display:'flex', alignItems:'center', gap:'0.55rem', padding:'0.5rem 0.65rem',
-                    background: (h.color || C.border) + '14', border:'1px solid '+(h.color || C.border)+'45', borderRadius:'0.6rem', cursor:'pointer',
+                    display:'flex', alignItems:'center', gap:'0.4rem', padding:'0.3rem 0.5rem',
+                    background: (h.color || C.border) + '14', border:'1px solid '+(h.color || C.border)+'45', borderRadius:'0.45rem', cursor:'pointer',
                   }}>
                   {h.emoji && <span style={{ fontSize:'0.75rem', flexShrink:0 }}>{h.emoji}</span>}
                   {h.timeLabel && <span style={{ fontSize:'0.65rem', fontWeight:700, color:h.color || C.muted, flexShrink:0, fontVariantNumeric:'tabular-nums' }}>{h.timeLabel}</span>}
-                  <span style={{ flex:1, minWidth:0, fontSize:'0.8rem', color:h.color || C.sec, fontWeight:600, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{h.title}</span>
+                  <span style={{ flex:1, minWidth:0, fontSize:'0.74rem', color:h.color || C.sec, fontWeight:600, whiteSpace:'normal', overflowWrap:'anywhere', lineHeight:1.25 }}>{h.title}</span>
                   <ChevronRight size={12} color={C.muted} style={{ flexShrink:0 }} />
                 </div>
               )
@@ -394,13 +408,13 @@ export function HomeDaysBoard({ refreshKey }: { refreshKey?: number }) {
                   onClick={() => router.push('/calendar')}
                   title="Open Calendar to edit"
                   style={{
-                    display:'flex', alignItems:'center', gap:'0.55rem', padding:'0.5rem 0.65rem',
-                    background: C.surface, border:'1px dashed '+C.border, borderRadius:'0.6rem', cursor:'pointer',
+                    display:'flex', alignItems:'center', gap:'0.4rem', padding:'0.3rem 0.5rem',
+                    background: C.surface, border:'1px dashed '+C.border, borderRadius:'0.45rem', cursor:'pointer',
                   }}>
                   <Bell size={12} color={r.color || C.muted} style={{ flexShrink:0 }} />
                   {r.emoji && <span style={{ fontSize:'0.7rem', flexShrink:0 }}>{r.emoji}</span>}
                   {r.timeLabel && <span style={{ fontSize:'0.65rem', fontWeight:700, color:C.muted, flexShrink:0, fontVariantNumeric:'tabular-nums' }}>{r.timeLabel}</span>}
-                  <span style={{ flex:1, minWidth:0, fontSize:'0.8rem', color:C.sec, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{r.title}</span>
+                  <span style={{ flex:1, minWidth:0, fontSize:'0.74rem', color:C.sec, whiteSpace:'normal', overflowWrap:'anywhere', lineHeight:1.25 }}>{r.title}</span>
                   <ChevronRight size={12} color={C.muted} style={{ flexShrink:0 }} />
                 </div>
               )
@@ -423,9 +437,9 @@ export function HomeDaysBoard({ refreshKey }: { refreshKey?: number }) {
                   onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node) && dragOver === task.id) setDragOver(null) }}
                   onDrop={e => { e.stopPropagation(); handleColumnDrop(e, dueDate, taskEntries, task.id) }}
                   style={{
-                    display:'flex', alignItems:'center', gap:'0.55rem', padding:'0.5rem 0.65rem',
+                    display:'flex', alignItems:'flex-start', gap:'0.4rem', padding:'0.3rem 0.5rem',
                     background: C.surface, border:'1px solid '+(dragOver===task.id?C.cyan+'80':isFill?C.amber+'35':C.border),
-                    borderRadius:'0.6rem', opacity: dragId===task.id ? 0.4 : 1, cursor: editingTitle ? 'default' : 'grab', transition:'opacity 0.1s,border-color 0.1s',
+                    borderRadius:'0.45rem', opacity: dragId===task.id ? 0.4 : 1, cursor: editingTitle ? 'default' : 'grab', transition:'opacity 0.1s,border-color 0.1s',
                   }}>
                   <GripVertical size={12} color={C.muted} style={{ flexShrink:0 }} />
                   <button type="button" onClick={() => toggleDone(task)} style={{
@@ -446,13 +460,13 @@ export function HomeDaysBoard({ refreshKey }: { refreshKey?: number }) {
                       onBlur={() => saveTitle(task)}
                       onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setEditingTitleId(null) }}
                       onClick={e => e.stopPropagation()}
-                      style={{ flex:1, minWidth:0, fontSize:'0.8rem', color:C.text, background:C.card, border:'1px solid '+C.cyan, borderRadius:'0.35rem', padding:'0.15rem 0.4rem', fontFamily:'inherit', outline:'none' }}
+                      style={{ flex:1, minWidth:0, fontSize:'0.74rem', color:C.text, background:C.card, border:'1px solid '+C.cyan, borderRadius:'0.35rem', padding:'0.15rem 0.4rem', fontFamily:'inherit', outline:'none' }}
                     />
                   ) : (
                     <span
                       onClick={() => startEditTitle(task)}
                       title="Click to rename"
-                      style={{ flex:1, minWidth:0, fontSize:'0.8rem', color: done?C.muted:C.text, textDecoration: done?'line-through':'none', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap', cursor:'text' }}>
+                      style={{ flex:1, minWidth:0, fontSize:'0.74rem', color: done?C.muted:C.text, textDecoration: done?'line-through':'none', whiteSpace:'normal', overflowWrap:'anywhere', lineHeight:1.25, cursor:'text' }}>
                       {task.title}
                     </span>
                   )}
@@ -468,13 +482,21 @@ export function HomeDaysBoard({ refreshKey }: { refreshKey?: number }) {
                   </button>
                 </div>
                 {editingTime && (
-                  <div style={{ display:'flex', gap:'0.4rem', alignItems:'center', flexWrap:'wrap', padding:'0.4rem 0.65rem 0.15rem' }}>
+                  <div style={{ display:'flex', gap:'0.4rem', alignItems:'center', flexWrap:'wrap', padding:'0.25rem 0.5rem 0.1rem' }}>
                     <input type="time" value={timeDraft} onChange={e => setTimeDraft(e.target.value)}
                       style={{ background:C.card, border:'1px solid '+C.border, borderRadius:'0.4rem', color:C.text, fontFamily:'inherit', fontSize:'0.72rem', padding:'0.3rem 0.5rem', outline:'none', colorScheme:'dark' }} />
                     <select value={durationDraft} onChange={e => setDurationDraft(Number(e.target.value))} disabled={!timeDraft}
                       style={{ background:C.card, border:'1px solid '+C.border, borderRadius:'0.4rem', color:timeDraft?C.text:C.muted, fontFamily:'inherit', fontSize:'0.72rem', padding:'0.3rem 0.5rem', outline:'none', cursor:timeDraft?'pointer':'not-allowed' }}>
                       {HOME_DURATION_OPTIONS.map(m => <option key={m} value={m}>{m < 60 ? m+' min' : (m/60)+'h'+(m%60?' '+(m%60)+'m':'')}</option>)}
                     </select>
+                    <div style={{ display:'flex', gap:'0.3rem', flexWrap:'wrap', width:'100%' }}>
+                      {laterChips(task).map(c => (
+                        <button key={c.label} type="button" onClick={() => setTimeDraft(c.time)} style={{
+                          padding:'0.2rem 0.5rem', background:C.card, border:'1px solid '+C.border, borderRadius:'9999px',
+                          color:C.sec, fontSize:'0.64rem', fontWeight:600, cursor:'pointer', fontFamily:'inherit',
+                        }}>{c.label}</button>
+                      ))}
+                    </div>
                     <button type="button" onClick={() => saveTime(task, dueDate)} style={{
                       padding:'0.3rem 0.6rem', background:'rgba(0,255,136,0.12)', border:'1px solid rgba(0,255,136,0.35)', borderRadius:'0.4rem',
                       color:C.green, fontSize:'0.68rem', fontWeight:700, cursor:'pointer', fontFamily:'inherit',
@@ -491,8 +513,8 @@ export function HomeDaysBoard({ refreshKey }: { refreshKey?: number }) {
                   </div>
                 )}
                 {rescheduling && (
-                  <div style={{ display:'flex', gap:'0.35rem', flexWrap:'wrap', padding:'0.4rem 0.65rem 0.15rem' }}>
-                    {opts.map(o => (
+                  <div style={{ display:'flex', gap:'0.35rem', flexWrap:'wrap', padding:'0.25rem 0.5rem 0.1rem' }}>
+                    {[{ label:'Tomorrow', date: toDateStr(homeAddDays(task.due_date ? new Date(task.due_date + 'T12:00:00') : new Date(), 1)) }, ...opts].map(o => (
                       <button key={o.label} type="button" onClick={() => reschedule(task, o.date)} style={{
                         padding:'0.25rem 0.55rem', background:C.card, border:'1px solid '+C.border, borderRadius:'9999px',
                         color:C.sec, fontSize:'0.65rem', fontWeight:600, cursor:'pointer', fontFamily:'inherit',
@@ -517,10 +539,10 @@ export function HomeDaysBoard({ refreshKey }: { refreshKey?: number }) {
           filling open Timeline slots -- same engine as Calendar's own
           "Recommend & Organise", opened here with today pre-selected so this
           list updates the moment you confirm. */}
-      <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'0.65rem', gap:'0.75rem', flexWrap:'wrap' }}>
-        <p style={{ fontSize:'0.68rem', color:C.muted, margin:0 }}>Drag a card to a different day to move it, click its title to rename, or use <Zap size={10} style={{ verticalAlign:'-1px' }}/> to set its time.</p>
+      <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'0.4rem', gap:'0.5rem', flexWrap:'wrap' }}>
+        <p style={{ fontSize:'0.62rem', color:C.muted, margin:0 }}>Drag a card to a different day to move it, click its title to rename, or use <Zap size={10} style={{ verticalAlign:'-1px' }}/> to set its time.</p>
         <button onClick={() => router.push('/calendar?openRecommend=today')} style={{
-          display:'flex', alignItems:'center', gap:'0.35rem', padding:'0.4rem 0.75rem',
+          display:'flex', alignItems:'center', gap:'0.35rem', padding:'0.25rem 0.6rem',
           background:'linear-gradient(135deg,rgba(0,212,255,0.15),rgba(0,255,136,0.12))',
           border:'1px solid rgba(0,212,255,0.35)', borderRadius:'0.75rem', color:C.cyan,
           cursor:'pointer', fontFamily:'inherit', fontSize:'0.75rem', fontWeight:700, flexShrink:0,
@@ -528,7 +550,7 @@ export function HomeDaysBoard({ refreshKey }: { refreshKey?: number }) {
           <Sparkles size={12} />Organise Today
         </button>
       </div>
-      <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(220px, 1fr))', gap:'0.75rem' }}>
+      <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(260px, 1fr))', gap:'0.5rem' }}>
         {days.map(d => (
           <Column key={d.dateStr} label={d.label} dateLabel={d.dateLabel} dueDate={d.dateStr} entries={d.entries} />
         ))}

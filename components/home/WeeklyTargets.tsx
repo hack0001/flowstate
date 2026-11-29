@@ -106,7 +106,7 @@ export function WeeklyTargets() {
   if (!ready || targets.length === 0) return null
 
   return (
-    <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(160px,1fr))', gap:'0.75rem' }}>
+    <div style={{ display:'grid', gridTemplateColumns:'1fr', gap:'0.35rem' }}>
       {targets.map(t => {
         const current = counts[t.id] ?? 0
         const pct = Math.min(100, Math.round((current / Math.max(1, t.target_count)) * 100))
@@ -126,9 +126,9 @@ export function WeeklyTargets() {
         const deltaColor = delta > 0 ? C.green : delta < 0 ? C.muted : C.muted
 
         return (
-          <div key={t.id} style={{ padding:'0.75rem 0.85rem', background:C.surface, border:'1px solid '+(met?t.color+'50':paceStatus==='behind'?C.red+'40':C.border), borderRadius:'0.75rem' }}>
-            <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'0.4rem' }}>
-              <span style={{ fontSize:'0.78rem', color:C.text, fontWeight:600 }}>{t.emoji} {t.label}</span>
+          <div key={t.id} style={{ padding:'0.4rem 0.55rem', background:C.surface, border:'1px solid '+(met?t.color+'50':paceStatus==='behind'?C.red+'40':C.border), borderRadius:'0.75rem' }}>
+            <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'0.25rem' }}>
+              <span style={{ fontSize:'0.72rem', color:C.text, fontWeight:600 }}>{t.emoji} {t.label}</span>
               <span style={{ fontSize:'0.75rem', fontWeight:700, color: met?t.color:C.sec }}>{current}/{t.target_count}</span>
             </div>
             <div style={{ height:'4px', background:C.border, borderRadius:'2px', overflow:'hidden', marginBottom:'0.4rem' }}>
