@@ -174,6 +174,7 @@ function ReferenceBank() {
   const [clipNotes, setClipNotes] = useState('')
   const [editId, setEditId] = useState<string | undefined>()
   const [saving, setSaving] = useState(false)
+  const [flash, setFlash] = useState<string | null>(null)
 
   useEffect(() => setMounted(true), [])
   // If focus ever lands inside an embedded player, hand it back so I / O / Enter keep working.
@@ -204,6 +205,8 @@ function ReferenceBank() {
 
   const resetMark = () => { setInS(null); setOutS(null); setClipLabel(''); setClipTags([]); setClipNotes(''); setEditId(undefined); setLoop(null) }
   const open = (id: string, clip?: ReferenceClip) => {
+    const draft = !editId && (clipLabel.trim() || clipNotes.trim() || clipTags.length || inS !== null)
+    if (draft && id !== selId && !window.confirm('You have a clip you haven\'t saved yet. Leave it and open the other video?')) return
     setSelId(id); setView('library'); resetMark()
     if (clip) setLoop({ start: clip.start_s, end: clip.end_s })
   }
@@ -214,21 +217,29 @@ function ReferenceBank() {
   const toggle = () => player.current?.isPaused() ? player.current?.play() : player.current?.pause()
 
   const save = async () => {
-    if (!sel || inS === null || outS === null) return
+    if (!sel) return
+    // No In/Out set? Save the moment you're on: from now, 3 seconds long.
+    const now = player.current?.getTime() ?? 0
+    const dur = player.current?.getDuration() || sel.duration_s || 0
+    const a = inS ?? now
+    let b = outS !== null && outS > a ? outS : a + 3
+    if (dur && b > dur) b = dur
+    if (b <= a) { setErr('Can\'t save a clip at the very end of the video. Move back a little and try again.'); return }
     setSaving(true)
     let still: Blob | null = null
     if (sel.source === 'upload' && !editId) {
       // Capture the frame at the in point (seek, wait for the frame, grab it).
-      player.current?.pause(); player.current?.seek(inS)
+      player.current?.pause(); player.current?.seek(a)
       await new Promise(r => setTimeout(r, 350))
       still = await player.current?.still() ?? null
     }
     const { clip, error } = await saveClip({
-      id: editId, reference_id: sel.id, label: clipLabel.trim() || `${clipTags[0] ?? 'Clip'} at ${fmtTime(inS)}`,
-      start_s: +inS.toFixed(3), end_s: +outS.toFixed(3), tags: clipTags, notes: clipNotes.trim() || null,
+      id: editId, reference_id: sel.id, label: clipLabel.trim() || `${clipTags[0] ?? 'Clip'} at ${fmtTime(a)}`,
+      start_s: +a.toFixed(3), end_s: +b.toFixed(3), tags: clipTags, notes: clipNotes.trim() || null,
     }, still)
     setSaving(false)
-    if (error || !clip) { setErr(error); return }
+    if (error || !clip) { setErr('Clip not saved: ' + (error ?? 'unknown error')); return }
+    setErr(null); setFlash(`Saved clip "${clip.label}" (${fmtTime(clip.start_s)}–${fmtTime(clip.end_s)})`); setTimeout(() => setFlash(null), 4000)
     resetMark(); load()
   }
   const edit = (c: ReferenceClip) => {
@@ -292,6 +303,7 @@ function ReferenceBank() {
         <button style={btn(true)} onClick={() => setAdding(a => !a)}><Plus size={14} />Add reference</button>
       </div>
       {err && <div style={{ padding:'0.5rem 1.25rem', fontSize:'0.78rem', color:C.red, borderBottom:'1px solid '+C.border }}>{err}</div>}
+      {flash && <div style={{ padding:'0.5rem 1.25rem', fontSize:'0.78rem', color:C.teal, borderBottom:'1px solid '+C.border }}>{flash}</div>}
       {adding && <AddPanel onClose={() => setAdding(false)} onAdded={r => { setAdding(false); load().then(() => open(r.id)) }} />}
 
       {/* Filters */}
@@ -387,10 +399,11 @@ function ReferenceBank() {
                   </div>
 
                   <div style={{ display:'grid', gap:12, alignContent:'start' }}>
+                    <VideoDetails key={sel.id} reference={sel} onSaved={patch => setRefs(rs => rs.map(r => r.id === sel.id ? { ...r, ...patch } : r))} />
                     {/* Marker */}
                     <div style={{ background:C.card, border:'1px solid '+C.border, borderRadius:10, padding:'0.8rem' }}>
                       <div style={{ display:'flex', alignItems:'baseline', gap:10, marginBottom:8 }}>
-                        <span style={{ ...label, marginBottom:0 }}>{editId ? 'Edit clip' : 'Mark a clip'}</span>
+                        <span style={{ ...label, marginBottom:0 }}>{editId ? 'Edit clip' : 'Save a moment (clip)'}</span>
                         <span style={{ fontFamily:'IBM Plex Mono, monospace', fontSize:'0.85rem' }}>{fmtTime(t)}</span>
                         <span style={{ color:C.muted, fontSize:'0.68rem' }}>frame {Math.round(t * FPS)}</span>
                       </div>
@@ -409,7 +422,8 @@ function ReferenceBank() {
                         <textarea style={{ ...inputStyle, minHeight:60, resize:'vertical' }} value={clipNotes} onChange={e => setClipNotes(e.target.value)} placeholder="e.g. Number counts up while the card slides in from the right, ~10 frames, slight overshoot" />
                       </div>
                       <div style={{ display:'flex', gap:8, marginTop:10, alignItems:'center' }}>
-                        <button style={btn(true)} disabled={inS === null || outS === null || saving} onClick={save}><Scissors size={13} />{saving ? 'Saving…' : editId ? 'Update clip' : 'Save clip'}</button>
+                        <button style={btn(true)} disabled={saving} onClick={save}><Scissors size={13} />{saving ? 'Saving…' : editId ? 'Update clip' : 'Save clip'}</button>
+                        {inS === null && !editId && <span style={{ fontSize:'0.7rem', color:C.sec }}>No In/Out set: saves 3 s from {fmtTime(t)}</span>}
                         {(inS !== null || editId) && <button style={btn()} onClick={resetMark}>Clear</button>}
                         {inS !== null && outS !== null && <span style={{ fontSize:'0.7rem', color:C.sec }}>{(outS - inS).toFixed(2)} s · {Math.round((outS - inS) * FPS)} frames</span>}
                       </div>
@@ -474,6 +488,55 @@ function Timeline({ duration, t, inS, outS, clips, onSeek, onPick }: {
       <div style={{ display:'flex', justifyContent:'space-between', fontSize:'0.62rem', color:C.muted, marginTop:3 }}>
         <span>0:00</span><span>gold = saved clips · teal = current mark</span><span>{fmtTime(duration).replace(/\.\d+$/, '')}</span>
       </div>
+    </div>
+  )
+}
+
+// The video's own details — why you saved it. Autosaves to motion_references as you type.
+function VideoDetails({ reference, onSaved }: { reference: MotionReference; onSaved: (patch: Partial<MotionReference>) => void }) {
+  const [title, setTitle] = useState(reference.title)
+  const [creator, setCreator] = useState(reference.creator ?? '')
+  const [format, setFormat] = useState(reference.format)
+  const [tags, setTags] = useState<string[]>(reference.tags ?? [])
+  const [notes, setNotes] = useState(reference.notes ?? '')
+  const [state, setState] = useState<'saved' | 'pending' | 'saving' | 'error'>('saved')
+  const [msg, setMsg] = useState<string | null>(null)
+  const first = useRef(true)
+  useEffect(() => {
+    if (first.current) { first.current = false; return }
+    setState('pending')
+    const id = setTimeout(async () => {
+      const patch: Partial<MotionReference> = { title: title.trim() || 'Untitled reference', creator: creator.trim() || null, format, tags, notes: notes.trim() || null }
+      setState('saving')
+      const { error } = await updateReference(reference.id, patch)
+      if (error) { setState('error'); setMsg(error); return }
+      setState('saved'); setMsg(null); onSaved(patch)
+    }, 800)
+    return () => clearTimeout(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [title, creator, format, tags, notes])
+  return (
+    <div style={{ background:C.card, border:'1px solid '+C.border, borderRadius:10, padding:'0.8rem' }}>
+      <div style={{ display:'flex', alignItems:'baseline', gap:8, marginBottom:8 }}>
+        <span style={{ ...label, marginBottom:0 }}>About this video</span>
+        <span style={{ flex:1 }} />
+        <span style={{ fontSize:'0.68rem', color: state === 'error' ? C.red : state === 'saved' ? C.teal : C.sec }}>
+          {state === 'saving' ? 'Saving…' : state === 'pending' ? 'Unsaved…' : state === 'error' ? 'Not saved' : 'Saved'}
+        </span>
+      </div>
+      <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8 }}>
+        <div><span style={label}>Title</span><input style={inputStyle} value={title} onChange={e => setTitle(e.target.value)} /></div>
+        <div><span style={label}>Creator</span><input style={inputStyle} value={creator} onChange={e => setCreator(e.target.value)} placeholder="Optional" /></div>
+      </div>
+      <div style={{ display:'flex', gap:6, marginTop:8 }}>
+        <button style={btn(format === 'short')} onClick={() => setFormat('short')}>Short</button>
+        <button style={btn(format === 'long')} onClick={() => setFormat('long')}>Long form</button>
+      </div>
+      <div style={{ marginTop:10 }}><span style={label}>Why I saved it</span><TagPicker value={tags} onChange={setTags} /></div>
+      <div style={{ marginTop:10 }}><span style={label}>Notes</span>
+        <textarea style={{ ...inputStyle, minHeight:50, resize:'vertical' }} value={notes} onChange={e => setNotes(e.target.value)} placeholder="What you like about this video overall" />
+      </div>
+      {msg && <div style={{ color:C.red, fontSize:'0.72rem', marginTop:6 }}>{msg}</div>}
     </div>
   )
 }
