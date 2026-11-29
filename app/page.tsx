@@ -448,12 +448,14 @@ export default function Home() {
       <div style={{ maxWidth:1400, margin:'0 auto', padding:'14px 16px 18px' }}>
 
         {/* Top bar: greeting, status chips, actions */}
-        <div style={{ display:'flex', alignItems:'center', gap:12, flexWrap:'wrap', marginBottom:12 }}>
-          <div>
-            <div style={{ fontSize:18, fontWeight:700, color:C.text, letterSpacing:'-0.01em' }}>{greeting}</div>
+        <div style={{ display:'flex', alignItems:'center', gap:10, flexWrap:'wrap', marginBottom:12, minHeight:40 }}>
+          <div style={{ display:'flex', flexDirection:'column', justifyContent:'center', lineHeight:1.2 }}>
+            <div style={{ fontSize:16, fontWeight:700, color:C.text, letterSpacing:'-0.01em' }}>{greeting}</div>
             <div style={{ fontSize:11, color:D.mut }}>{dateLabel}</div>
           </div>
-          <LiveClock />
+          <div style={{ display:'flex', alignItems:'center', height:32, padding:'0 10px', background:D.panel, border:'1px solid '+C.border, borderRadius:8 }}>
+            <LiveClock />
+          </div>
           {!loading && (routineDone ? chip('✓ morning', D.teal) : h >= 6 ? chip('morning pending', D.amb) : null)}
           {!loading && h >= 20 && (eveningDone ? chip('✓ evening', D.teal) : chip('evening pending', D.vio))}
           <div style={{ marginLeft:'auto', display:'flex', alignItems:'center', gap:8 }}>

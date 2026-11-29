@@ -23,5 +23,5 @@ export function LiveClock() {
     const t = setInterval(() => setTime(fmt()), 1000)
     return () => clearInterval(t)
   }, [])
-  return <span style={{ fontFamily:'monospace', fontSize:'1.1rem', fontWeight:700, color:C.text, letterSpacing:'0.05em' }}>{time}</span>
+  return <span style={{ fontFamily:'monospace', fontSize:'0.95rem', lineHeight:1, fontWeight:700, color:C.text, letterSpacing:'0.04em', fontVariantNumeric:'tabular-nums', minWidth:'5.2em', textAlign:'center' }}>{time}</span>
 }

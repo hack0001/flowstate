@@ -361,27 +361,10 @@ export function HomeDaysBoard({ refreshKey }: { refreshKey?: number }) {
   function Column({ label, dateLabel, dueDate, entries }: { label: string; dateLabel: string; dueDate: string; entries: HomeDayEntry[] }) {
     const isColumnOver = dragOverDay === dueDate
     const isToday = dueDate === todayStr
+    const sched = entries.filter(e => e.kind !== 'reminder')
+    const rem = entries.filter(e => e.kind === 'reminder')
     const taskEntries = entries.filter((e): e is Extract<HomeDayEntry, { kind: 'task' }> => e.kind === 'task').map(e => e.task)
-    return (
-      <div
-        onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setDragOverDay(dueDate) }}
-        onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node) && dragOverDay === dueDate) setDragOverDay(null) }}
-        onDrop={e => handleColumnDrop(e, dueDate, taskEntries)}
-        style={{
-          borderRadius:'0.45rem', padding:'0.45rem', background: isColumnOver ? C.cyan+'0c' : C.card,
-          border:'1px solid '+(isColumnOver ? C.cyan+'60' : isToday ? C.cyan+'40' : C.border),
-          boxShadow: isToday ? '0 0 0 1px '+C.cyan+'15' : 'none',
-          transition:'background 0.1s,border-color 0.1s', display:'flex', flexDirection:'column', minWidth:0,
-        }}>
-        <div style={{ display:'flex', alignItems:'baseline', justifyContent:'space-between', gap:'0.4rem', marginBottom:'0.35rem', paddingBottom:'0.3rem', borderBottom:'1px solid '+C.border }}>
-          <p style={{ fontSize:'0.72rem', fontWeight:800, letterSpacing:'0.04em', textTransform:'uppercase', color: isToday ? C.cyan : C.text, margin:0 }}>{label}</p>
-          <p style={{ fontSize:'0.64rem', color:C.muted, margin:0, flexShrink:0 }}>{dateLabel}</p>
-        </div>
-        <div style={{ display:'flex', flexDirection:'column', gap:'0.2rem' }}>
-          {entries.length === 0 && (
-            <p style={{ fontSize:'0.75rem', color:C.muted, margin:'0 0 0.25rem' }}>Nothing scheduled.</p>
-          )}
-          {entries.map(entry => {
+    const renderEntry = (entry: HomeDayEntry) => {
             if (entry.kind === 'habit') {
               const h = entry.habit
               return (
@@ -524,7 +507,34 @@ export function HomeDaysBoard({ refreshKey }: { refreshKey?: number }) {
                 )}
               </div>
             )
-          })}
+          
+    }
+    return (
+      <div
+        onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setDragOverDay(dueDate) }}
+        onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node) && dragOverDay === dueDate) setDragOverDay(null) }}
+        onDrop={e => handleColumnDrop(e, dueDate, taskEntries)}
+        style={{
+          borderRadius:'0.45rem', padding:'0.45rem', background: isColumnOver ? C.cyan+'0c' : C.card,
+          border:'1px solid '+(isColumnOver ? C.cyan+'60' : isToday ? C.cyan+'40' : C.border),
+          boxShadow: isToday ? '0 0 0 1px '+C.cyan+'15' : 'none',
+          transition:'background 0.1s,border-color 0.1s', display:'flex', flexDirection:'column', minWidth:0,
+        }}>
+        <div style={{ display:'flex', alignItems:'baseline', justifyContent:'space-between', gap:'0.4rem', marginBottom:'0.35rem', paddingBottom:'0.3rem', borderBottom:'1px solid '+C.border }}>
+          <p style={{ fontSize:'0.72rem', fontWeight:800, letterSpacing:'0.04em', textTransform:'uppercase', color: isToday ? C.cyan : C.text, margin:0 }}>{label}</p>
+          <p style={{ fontSize:'0.64rem', color:C.muted, margin:0, flexShrink:0 }}>{dateLabel}</p>
+        </div>
+        <div style={{ display:'flex', flexDirection:'column', gap:'0.2rem' }}>
+          {entries.length === 0 && (
+            <p style={{ fontSize:'0.75rem', color:C.muted, margin:'0 0 0.25rem' }}>Nothing scheduled.</p>
+          )}
+          {sched.map(renderEntry)}
+          {rem.length > 0 && (
+            <>
+              <p style={{ fontSize:'0.58rem', fontWeight:800, letterSpacing:'0.1em', textTransform:'uppercase', color:C.muted, margin:'0.45rem 0 0.1rem', paddingTop:'0.35rem', borderTop:'1px dashed '+C.border }}>Reminders</p>
+              {rem.map(renderEntry)}
+            </>
+          )}
         </div>
       </div>
     )
