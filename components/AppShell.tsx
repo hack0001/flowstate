@@ -31,7 +31,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
       { route:'tasks', label:t('tasks') }, { route:'evening', label:t('evening') } ] },
     { label:'Create', color:'#ff4466', icon:<Film size={14}/>, items:[
       { route:'content', label:'Content' }, { route:'youtube', label:t('youtube') }, { route:'ideas', label:'Ideas' },
-      { route:'script-editor', label:'Script Editor' }, { route:'motion', label:'Motion Studio' },
+      { route:'script-editor', label:'Script Editor' }, { route:'motion/plans', label:'Animation Plans' }, { route:'motion', label:'Motion Studio' },
       { route:'references', label:'Reference Bank' }, { route:'music', label:'Music' }, { route:'adobe-skills', label:'Adobe Skills' } ] },
     { label:'Grow', color:'#f97316', icon:<TrendingUp size={14}/>, items:[
       { route:'seo', label:'SEO' }, { route:'x', label:'X / Social' }, { route:'instagram', label:'Instagram' },
@@ -59,7 +59,11 @@ export default function AppShell({ children }: { children: ReactNode }) {
 
   // Open the group containing the current page.
   const currentRoute = pathname.split('/')[1] ?? ''
-  const activeGroup = groups.find(g => g.items.some(i => i.route === currentRoute))?.label ?? null
+  // The most specific nav route matching the URL ('motion/plans' beats 'motion' on /motion/plans).
+  const activeRoute = groups.flatMap(g => g.items.map(i => i.route))
+    .filter(r => pathname === '/' + r || pathname.startsWith('/' + r + '/'))
+    .sort((a, b) => b.length - a.length)[0] ?? currentRoute
+  const activeGroup = groups.find(g => g.items.some(i => i.route === activeRoute))?.label ?? null
   useEffect(() => { if (activeGroup) setOpenGroup(activeGroup) }, [activeGroup])
 
   // "Not visited recently" dots (same thresholds the old Home buttons used).
@@ -125,7 +129,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
                   <div style={{ display:'flex', flexDirection:'column', gap:'1px', margin:'0.15rem 0 0.4rem 1.35rem', borderLeft:'1px solid '+C.border }}>
                     {g.items.map(i => {
                       const dc = dotColor(i.route)
-                      const active = i.route === currentRoute
+                      const active = i.route === activeRoute
                       return (
                         <button key={i.route} onClick={() => go(i.route)} style={{ display:'flex', alignItems:'center', gap:'0.4rem', padding:'0.35rem 0.6rem', background: active ? g.color+'18' : 'none', border:'none', color: active ? g.color : C.sec, cursor:'pointer', fontFamily:'inherit', fontSize:'0.76rem', fontWeight: active ? 700 : 400, textAlign:'left' }}>
                           <span style={{ flex:1 }}>{i.label}</span>

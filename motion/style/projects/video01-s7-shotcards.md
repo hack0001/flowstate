@@ -1,0 +1,20 @@
+# Video 01 · Section 7 shot cards (the price tag doesn't tell the whole story)
+
+**Accent:** teal #2FB8AC (inflation explainer, per the brand kit). All clips are 1920x1080 @ 30 fps with a 6 f clean hold at the start and end. Code: `motion/kit/s7/Section7.tsx`.
+Durations are **estimated at 2.6 words/s** (no VO yet). Meme/GIF lines are left for Premiere.
+
+| Clip | Script line(s) | Length | What happens (frames) |
+|---|---|---|---|
+| **S7-01-PriceTag** | "…a second problem that doesn't get picked up in today's inflation figures… The price tag doesn't tell the whole story." | 270 f / 9 s | 6: product pack ENTER → 18: price tag $4.99 → 44: dashed ghost outline of the original size → 50: pack shrinks to 70% over 40 f MOVE (anchored at the base) → 100: tag turns teal + ✓ → 110: "Same price" → 130: PUSH-S → 140: "Less product" (red) → hold push 1.05 |
+| **S7-02-ThreeChoices** | "A company facing rising costs has three choices: raise the price, shrink the product, or use cheaper quality." | 390 f / 13 s | 6: factory tile + red ↑ badge (rising costs) → 34: three connectors draw → 46: three option cards ENTER (3 f stagger) → 90: **Price**: tag counts $4.99 → $5.99 with ↑ → 150: **Size**: pack shrinks to 70% inside a ghost outline → 210: **Quality**: ingredient bar drains 55% and turns red. Each card tints teal as its option plays |
+| **S7-03-Shrinkflation** | "The chocolate bar that kept its price but lost two squares. The bag of chips that's now half air. The drinks bottle that went from 32 ounces to 28. Same drink. Four ounces gone." | 420 f / 14 s | 6–12: chocolate bar, chip bag and bottle ENTER, each with a price tag → 40–125: focus on the bar (others dim to 0.45); 2 squares fade to dashed red outlines; ✓ on the tag; "−2 squares" → 125–200: the bag's contents drop to 50% (air line turns red); "half air" → 200–300: the bottle's 32 oz → 28 oz label counts down while the liquid level falls and turns teal; "−4 oz" → 300: all three un-dim → 308: "Same price" |
+| **S7-04-NotCounted** | "All three reduce what your money buys but they are not all taken into account when just looking at prices." | 300 f / 10 s | 6/9: "Price" and "What you get" cards → 30: price line draws flat (teal) → 62: "+0%" → 70–130: "what you get" bar drains 30% and turns red → 130: "Less" → 150: "?" badge on the price card |
+| **S7-05-Basket** | "…statisticians attempt to adjust for size and quality in their basket of goods… But it's an impossible task… cheaper ingredients…" | 390 f / 13 s | 6: basket panel → 30–72: six goods drop in at accelerating gaps (15-10-8-5-4 f) → 110: scanner lens appears → 120–240: lens hops item to item; each gets a teal ✓ → 250: ingredients item: "?" badge → 268: turns to red ✕ → 256: "Cheaper ingredients?" → 280: PUSH-S on it |
+| **S7-06-Neighbours** | "…you may experience a completely different inflation rate to your next door neighbour… someone renting in their 20s… a boomer with a fixed mortgage…" | 390 f / 13 s | 6: divider → 12/15: two cards (Key = renter, House = fixed mortgage) → 70: renter gauge sweeps to "High" → 100: mortgage gauge sweeps to "Low" → 128: "=" sign → 140: red slash makes it ≠ → 154: "Same street" |
+| **S7-07-Both** | "[TEXT] paying the same and getting less… [TEXT] More money after fewer resources… Both are inflation." | 330 f / 11 s | 6: "Paying the same, getting less" TX-BLUR → 60: teal "=" → 72: "More money, fewer resources" → 120: both lift 110 px and dim → 130: **BOTH ARE INFLATION.** (Inter 900, TX-TRACK) → 150: teal rule |
+
+## Notes
+
+- All prices ($4.99, $1.99, $3.49, $2.29) and the gauge readings ("High" / "Low") are **illustrations**, not data. The 32 oz → 28 oz bottle comes from the script.
+- S7-07 shows 9 words at once (over the usual 6) because the script calls for this text; both lines stay on screen to show they're the same thing.
+- Not animated, left for memes/GIFs: renting.png, prices.mp4, giphy-downsized.gif, eye_look.png, inflation_beef_meme.jpeg, mission_impossible.png, official_inflation.mp4, gatorade.png, absolute_cinema.jpeg, taken_meme.mp4, wrestling_inflation.jpeg.
