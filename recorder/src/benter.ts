@@ -429,3 +429,140 @@ export function footballBenter(matches: FMatchLike[], cut: string, d: Deps): str
     [{ name: "Teams' recent over-2.5 rate", col: 2 }, { name: 'Elo gap (mismatch)', col: 3 }, { name: 'Recent form of both teams', col: 4 }], ['Over and Under']))
   return L
 }
+
+// ------------------------------------------------------------------ Over 2.5: market + score model, the "disagreement" way
+// Three forecasts for the same match, 10 minutes before kick-off (team news is in the price by then):
+//   A. the market alone: Over and Under prices, normalised to 100%
+//   B. the score model alone: Dixon-Coles chance of 3+ goals, from earlier matches only
+//   C. logit(p) = logit(A) + α + β × [logit(B) − logit(A)]
+// β is how far to move from the market towards the model: 0 = the model adds nothing, 0.25 = a
+// quarter of the way. Starting from the price at bet time means team news already in the price
+// isn't counted twice. C is fitted walk-forward: on all earlier matches, then used on the next
+// three months, block by block, so every forecast judged is one that could have been made live.
+export type OUMatch = { t: number; month: string; dc?: Record<string, number>; sels: { key: string; px60: number | null; px10?: number | null; won: boolean }[] }
+
+const logit = (p: number) => Math.log(p / (1 - p))
+const sig = (z: number) => 1 / (1 + Math.exp(-z))
+type LRow = { x: number[]; off: number; y: number }
+function fitLogistic(rows: LRow[], k: number, ridge = 1): { beta: Float64Array; se: Float64Array } {
+  let beta = new Float64Array(k)
+  let H = new Float64Array(k * k)
+  for (let it = 0; it < 30; it++) {
+    const g = new Float64Array(k); H = new Float64Array(k * k)
+    for (const r of rows) {
+      let z = r.off; for (let j = 0; j < k; j++) z += r.x[j] * beta[j]
+      const p = sig(z), w = p * (1 - p)
+      for (let a = 0; a < k; a++) { g[a] += (r.y - p) * r.x[a]; for (let b = 0; b < k; b++) H[a * k + b] += w * r.x[a] * r.x[b] }
+    }
+    for (let a = 0; a < k; a++) { g[a] -= ridge * beta[a]; H[a * k + a] += ridge }
+    const step = solve(H, g, k)
+    let moved = 0
+    beta = Float64Array.from(beta, (b, j) => { moved = Math.max(moved, Math.abs(step[j])); return b + step[j] })
+    if (moved < 1e-7) break
+  }
+  const se = new Float64Array(k)
+  for (let j = 0; j < k; j++) { const e = new Float64Array(k); e[j] = 1; se[j] = Math.sqrt(Math.max(0, solve(H, e, k)[j])) }
+  return { beta, se }
+}
+const predLogistic = (r: LRow, beta: Float64Array) => { let z = r.off; for (let j = 0; j < beta.length; j++) z += r.x[j] * beta[j]; return sig(z) }
+const ll1 = (p: number, y: number) => Math.log(Math.max(1e-12, y ? p : 1 - p))
+
+export function overUnderBlend(matches: OUMatch[], d: Deps): string[] {
+  const L: string[] = ['', '### Over 2.5: the market plus the score model (does the model\'s disagreement add value?)', '']
+  type Item = { month: string; pm: number; pm60: number | null; pb: number; won: boolean; pxO: number; pxU: number }
+  const items: Item[] = []
+  for (const m of [...matches].sort((a, b) => a.t - b.t)) {
+    const O = m.sels.find(s => s.key === 'O'), U = m.sels.find(s => s.key === 'U')
+    if (!m.dc || !O || !U || !O.px10 || !U.px10 || O.won === U.won) continue
+    const book = 1 / O.px10 + 1 / U.px10
+    if (book < 0.9 || book > 1.15) continue                              // a stale or broken pair of prices
+    const pm = (1 / O.px10) / book
+    const pm60 = O.px60 && U.px60 ? (1 / O.px60) / (1 / O.px60 + 1 / U.px60) : null
+    const pb = Math.min(0.97, Math.max(0.03, m.dc.O))
+    items.push({ month: m.month, pm: Math.min(0.97, Math.max(0.03, pm)), pm60, pb, won: O.won, pxO: O.px10, pxU: U.px10 })
+  }
+  if (items.length < 3000) { L.push(`Needs the Dixon-Coles forecasts from the Correct Score results (${items.length.toLocaleString('en-GB')} matches with a forecast and prices 10 minutes before kick-off so far).`); return L }
+  const months = Array.from(new Set(items.map(i => i.month))).sort()
+  L.push(`${items.length.toLocaleString('en-GB')} matches with Over/Under prices 10 minutes before kick-off and a Dixon-Coles forecast made from earlier matches only (${months[0]} to ${months[months.length - 1]}).`, '')
+
+  // 1. the disagreement table: no fitting at all, so every month counts
+  L.push('**Where the score model disagrees with the market** (model chance of Over minus the market\'s, in points). If the model is just wrong, the actual rate follows the market; if its disagreement carries information, the actual rate moves towards the model. The return backs the side the model prefers, at the 10-minute price one tick worse, after commission.', '')
+  const bands: [number, number, string][] = [[-1, -0.1, '10+ below'], [-0.1, -0.05, '5 to 10 below'], [-0.05, -0.02, '2 to 5 below'], [-0.02, 0.02, 'within 2'], [0.02, 0.05, '2 to 5 above'], [0.05, 0.1, '5 to 10 above'], [0.1, 1, '10+ above']]
+  const drows: (string | number)[][] = []
+  for (const [lo, hi, nm] of bands) {
+    const xs = items.filter(i => i.pb - i.pm >= lo && i.pb - i.pm < hi)
+    if (xs.length < 30) continue
+    const bets = lo >= 0.02 ? xs.map(i => d.backBet(i.month, tickDown(i.pxO), i.pm, i.won)) : hi <= -0.02 ? xs.map(i => d.backBet(i.month, tickDown(i.pxU), 1 - i.pm, !i.won)) : []
+    const t = tOf(bets.map(b => b.actual))
+    drows.push([nm, xs.length.toLocaleString('en-GB'), pct(mean(xs.map(i => i.pm))).replace('+', ''), pct(mean(xs.map(i => i.pb))).replace('+', ''), pct(mean(xs.map(i => i.won ? 1 : 0))).replace('+', ''),
+      bets.length ? `${lo >= 0 ? 'Over' : 'Under'} ${pct(mean(bets.map(b => b.actual)))}` : '–', bets.length ? pfmt(d.pBets(bets, t)) : '–'])
+  }
+  L.push(table(['Model vs market', 'Matches', 'Market says', 'Model says', 'Actually over', 'Return', 'p'], drows), '')
+
+  // 2. forecasts A, B, C walk-forward: fit on everything before each 3-month block, predict the block
+  type Spec = { name: string; k: number; row: (i: Item) => LRow | null }
+  const specs: Spec[] = [
+    { name: 'C. Market + α + β × disagreement', k: 2, row: i => ({ x: [1, logit(i.pb) - logit(i.pm)], off: logit(i.pm), y: i.won ? 1 : 0 }) },
+    { name: 'C + the price move from 60 to 10 min', k: 3, row: i => i.pm60 === null ? null : ({ x: [1, logit(i.pb) - logit(i.pm), logit(i.pm) - logit(Math.min(0.97, Math.max(0.03, i.pm60)))], off: logit(i.pm), y: i.won ? 1 : 0 }) },
+    { name: 'C with the disagreement split by size (small and large separately)', k: 3, row: i => { const dd = logit(i.pb) - logit(i.pm); return { x: [1, Math.abs(dd) < 0.2 ? dd : 0, Math.abs(dd) >= 0.2 ? dd : 0], off: logit(i.pm), y: i.won ? 1 : 0 } } },
+  ]
+  const warm = 6
+  if (months.length < warm + 3) { L.push('Not enough months yet for the walk-forward test.'); return L }
+  const blocks: string[][] = []
+  for (let s = warm; s < months.length; s += 3) blocks.push(months.slice(s, s + 3))
+  const judged = items.filter(i => i.month >= months[warm])
+  const llA = Float64Array.from(judged, i => ll1(i.pm, i.won ? 1 : 0)), llB = Float64Array.from(judged, i => ll1(i.pb, i.won ? 1 : 0))
+  const res: { name: string; ll: Float64Array; p: Float64Array; betas: number[]; final: { beta: Float64Array; se: Float64Array } }[] = []
+  for (const sp of specs) {
+    const ll = new Float64Array(judged.length).fill(NaN), pr = new Float64Array(judged.length).fill(NaN), betas: number[] = []
+    for (const blk of blocks) {
+      const tr = items.filter(i => i.month < blk[0]).map(sp.row).filter((r): r is LRow => !!r)
+      if (tr.length < 1500) continue
+      const f = fitLogistic(tr, sp.k)
+      betas.push(f.beta[1])
+      judged.forEach((i, j) => { if (!blk.includes(i.month)) return; const r = sp.row(i); if (!r) return; pr[j] = predLogistic(r, f.beta); ll[j] = ll1(pr[j], r.y) })
+    }
+    const all = items.map(sp.row).filter((r): r is LRow => !!r)
+    res.push({ name: sp.name, ll, p: pr, betas, final: fitLogistic(all, sp.k) })
+  }
+  const ok = (a: Float64Array, b: Float64Array) => { const ia: number[] = [], ib: number[] = []; a.forEach((v, j) => { if (!Number.isNaN(v) && !Number.isNaN(b[j])) { ia.push(v); ib.push(b[j]) } }); return [Float64Array.from(ia), Float64Array.from(ib)] as const }
+  const lossRow = (name: string, ll: Float64Array, vsA: boolean): (string | number)[] => {
+    const [a, b] = ok(llA, ll), g = gainTest(a, b)
+    return [name, fx(-mean(b), 4), vsA ? `${fx(g.perRace * 1000, 2)} (p ${pfmt(g.p)})` : '–']
+  }
+  L.push('', `**Forecast quality on ${judged.length.toLocaleString('en-GB')} matches, predicted block by block** (each 3-month block from models fitted only on the months before it; log loss, lower is better):`, '')
+  L.push(table(['Forecast', 'Log loss', 'Gain on A per 1,000 matches'], [
+    lossRow('A. Market alone (10 min before)', llA, false),
+    lossRow('B. Score model alone', llB, true),
+    ...res.map(r => lossRow(r.name, r.ll, true)),
+  ]), '')
+  const c = res[0]
+  const bFinal = c.final.beta[1], bSe = c.final.se[1]
+  L.push(`**β (how far to move from the market towards the model): ${fx(bFinal, 3)} ± ${fx(bSe, 3)}** on all matches; it ranged from ${fx(Math.min(...c.betas), 3)} to ${fx(Math.max(...c.betas), 3)} across the walk-forward fits. ${bFinal - 2 * bSe > 0 ? `Clearly above 0: the score model's disagreement carries information the market hasn't fully priced, and the best blend moves about ${Math.round(bFinal * 100)}% of the way towards the model.` : bFinal + 2 * bSe < 0 ? 'Below 0: when the model disagrees, the market tends to be right and the model wrong (the market knows things the model doesn\'t, such as team news), so the disagreement is a signal to trust the price, not to bet.' : 'Not clearly above 0: at 10 minutes before kick-off the market already contains what this score model knows.'} α (a constant tilt towards Over or Under): ${fx(c.final.beta[0], 3)}.`, '')
+  if (res[1] && res[1].final.se[2] < 0.9) L.push(`The price move from 60 to 10 minutes (team news and late money) gets a weight of ${fx(res[1].final.beta[2], 3)} ± ${fx(res[1].final.se[2], 3)}: ${Math.abs(res[1].final.beta[2]) > 2 * res[1].final.se[2] ? (res[1].final.beta[2] > 0 ? 'the move tends to continue (the price under-reacts to news)' : 'the move tends to overshoot (the price over-reacts)') : 'no sign the price under- or over-reacts; the news is priced in'}.`, '')
+
+  // 3. calibration of C
+  const edges = [0, 0.4, 0.5, 0.55, 0.6, 0.7, 1.01], crows: (string | number)[][] = []
+  for (let b = 0; b < edges.length - 1; b++) {
+    const js = judged.map((_, j) => j).filter(j => !Number.isNaN(c.p[j]) && c.p[j] >= edges[b] && c.p[j] < edges[b + 1])
+    if (js.length < 30) continue
+    crows.push([`${Math.round(edges[b] * 100)}% to ${Math.round(Math.min(1, edges[b + 1]) * 100)}%`, js.length.toLocaleString('en-GB'), pct(mean(js.map(j => judged[j].pm))).replace('+', ''), pct(mean(js.map(j => c.p[j]))).replace('+', ''), pct(mean(js.map(j => judged[j].won ? 1 : 0))).replace('+', '')])
+  }
+  L.push('', '**Calibration of C** (when the blend says 55%, do about 55% go over?):', '', table(['Blend says', 'Matches', 'Market said', 'Blend said', 'Actually over'], crows), '')
+
+  // 4. betting C at the price you could take (one tick worse than the last trade, commission on winnings)
+  const brows: (string | number)[][] = []
+  for (const thr of [0, 0.02, 0.05]) {
+    const bets: BetLike[] = []
+    judged.forEach((i, j) => {
+      const p = c.p[j]; if (Number.isNaN(p)) return
+      const bo = tickDown(i.pxO), bu = tickDown(i.pxU)
+      if (p * (bo - 1) * (1 - C) - (1 - p) > thr) bets.push(d.backBet(i.month, bo, i.pm, i.won))
+      else if ((1 - p) * (bu - 1) * (1 - C) - p > thr) bets.push(d.backBet(i.month, bu, 1 - i.pm, !i.won))
+    })
+    brows.push(betRows(d, thr ? `Back Over or Under where the blend's edge is ${thr * 100}%+` : 'Back Over or Under wherever the blend shows any edge', bets))
+  }
+  L.push('', '**Betting the blend** (only on forecasts made walk-forward; break-even at 2.10 with 5% commission is 48.9%, so small disagreements rarely clear the costs):', '', table(['Rule', 'Bets', 'ROI', 'p', 'Months up'], brows), '')
+  L.push('Not in this yet: expected goals, confirmed line-ups and real back/lay prices with the money available. Each one goes in as one more column in C and gets the same walk-forward test. Your recordings already have real back and lay prices from November.', '')
+  return L
+}

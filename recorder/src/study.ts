@@ -27,7 +27,7 @@ import { errText, log } from './log'
 import { HISTORY_BUCKET, expandHistory, historyPath, type HistDay, type HistIndex } from '../../lib/betfair/history'
 import { pickPath, OFF } from '../../lib/betfair/insights'
 import { ladderMid, tickDown, tickUp, ticksBetween } from '../../lib/betfair/ticks'
-import { footballBenter, racingBenter, selfTest, type Deps } from './benter'
+import { footballBenter, overUnderBlend, racingBenter, selfTest, type Deps } from './benter'
 
 const C = 0.05                                      // commission on net winnings
 const REPORT_DIR = 'reports'
@@ -275,7 +275,8 @@ async function main() {
   const runners: Runner[] = []
   const signals = new Map<string, Ev[]>()
   const samples: Sample[] = []
-  const rdayCount = await forEachDay(store, 'racing', d => { for (const r of racingRunners([d])) runners.push(r); collectSignals([d], signals, samples) })
+  const favs: FavPath[] = []
+  const rdayCount = await forEachDay(store, 'racing', d => { for (const r of racingRunners([d])) runners.push(r); collectSignals([d], signals, samples, favs) })
   const rdays = { length: rdayCount }
   log.info(`Scout: ${rdayCount} racing days, ${runners.length} runners`)
   const months = Array.from(new Set(runners.map(r => r.month))).sort()
@@ -349,6 +350,8 @@ async function main() {
   L.push(...lab.lines)
   const pd = priceDiscovery(signals, cut)
   L.push(...pd.lines)
+  const fv = favouriteTrading(favs, cut)
+  L.push(...fv.lines)
   // 8. Benter: a form model combined with the market price (and a known-answer test of the method first)
   const deps: Deps = { backBet, layBet, pBets: (b, t) => pBets(b as Bet[], t) }
   try { L.push('', ...selfTest(deps)); L.push(...racingBenter(runners, cut, ri(1200), ri(3600), deps)) } catch (e) { log.warn('Benter racing skipped:', errText(e)); L.push('', '### 8. Benter model', '', `Skipped: ${errText(e)}`) }
@@ -405,6 +408,7 @@ async function main() {
     L.push(...dc.lines)
     dcFound = dc.found
     try { L.push(...footballBenter(fmatches, fcut, deps)) } catch (e) { log.warn('Benter football skipped:', errText(e)); L.push('', '### Benter model for football', '', `Skipped: ${errText(e)}`) }
+    try { L.push(...overUnderBlend(fmatches, deps)) } catch (e) { log.warn('Over/Under blend skipped:', errText(e)); L.push('', '### Over 2.5: market plus the score model', '', `Skipped: ${errText(e)}`) }
   }
 
   // ================================================================ your own recordings (real back and lay prices)
@@ -432,6 +436,7 @@ async function main() {
   for (const f of pd.found) if (f.passed) passedNow.set('racing trading: ' + f.rule, f)
   for (const f of hh.found) if (f.passed) passedNow.set('racing form: ' + f.rule, f)
   for (const f of lab.found) if (f.passed) passedNow.set('racing short-term: ' + f.rule, f)
+  for (const f of fv.found) if (f.passed) passedNow.set('racing favourite trading: ' + f.rule, f)
   for (const f of footballFound) if (f.passed) passedNow.set('football: ' + f.rule, f)
   for (const f of inPlayFound) if (f.passed) passedNow.set('football in-play: ' + f.rule, f)
   for (const f of dcFound) if (f.passed) passedNow.set('football model: ' + f.rule, f)
@@ -631,7 +636,7 @@ function hedge(side: 'back' | 'lay', entry: number, exit: number) {
 }
 
 // Adds one or more days' signals to groups (key: k|th|kind).
-function collectSignals(days: HistDay[], groups: Map<string, Ev[]>, samples?: Sample[]) {
+function collectSignals(days: HistDay[], groups: Map<string, Ev[]>, samples?: Sample[], favs?: FavPath[]) {
   for (const d of days) {
     const { markets, snaps } = expandHistory(d, 'racing')
     for (const m of markets) {
@@ -662,6 +667,7 @@ function collectSignals(days: HistDay[], groups: Map<string, Ev[]>, samples?: Sa
         volCache.set(t, v); return v
       }
       if (samples) addSamples(samples, byMin, atOff, month, rt, n, m.market_name, volAt)
+      if (favs && m.winners?.length) addFavPaths(favs, byMin, month, rt, n, m.winners, volAt)
       for (const k of [2, 3, 5]) for (const th of [4, 8, 15]) {
         const seen = new Set<string>()
         for (let t = 60; t >= 4; t--) {
@@ -753,6 +759,120 @@ function priceDiscovery(groups: Map<string, Ev[]>, cut: string): { lines: string
   L.push(...resultsBlock('trading rules (move speed, size, follow or fade, the other-horse trades, exit time, race filters)', found, tested, true))
   L.push('Not tested yet, because the data doesn\'t have it: weight of money across the full ladder, and the money traded on each runner. Betfair\'s free history has only the last traded price, and the free live key gives no traded volume. See the Setup tab for what would add them.', '')
   return { lines: L, found }
+}
+
+// ------------------------------------------------------------------ trading the favourite: volatility, stops, option ideas
+// A clear favourite (under 2.0) at 30, 20 or 10 minutes before the off, and its last traded price
+// every minute from 10 minutes before that to the off. Option ideas carried across:
+//   volatility   how much the price wobbles per minute (the standard deviation of minute moves, in ticks)
+//   clustering   is the wobble predictable? (in options, today's volatility forecasts tomorrow's)
+//   barriers     a stop loss is a barrier: option maths says the chance a random walk with
+//                volatility σ touches a level S ticks away within T minutes is 2 × (1 − Φ(S / (σ√T))).
+//                If betting prices follow it, a stop can be sized so noise rarely trips it.
+//   theta        does the price drift one way as the off approaches (like time decay)?
+type FavPath = { month: string; rt: string; n: number; T: number; px: Float32Array; won: boolean; sd: number; raceVol: number }   // px[t] = price t minutes before the off
+const FAV_T = [30, 20, 10]
+
+function addFavPaths(out: FavPath[], byMin: Map<number, Map<number, number>>, month: string, rt: string, n: number, winners: number[], volAt: (t: number) => number) {
+  for (const T of FAV_T) {
+    const now = byMin.get(T)
+    if (!now || now.size < 3) continue
+    const [id, px] = [...now.entries()].sort((a, b) => a[1] - b[1])[0]
+    if (px >= 2) continue
+    const path = new Float32Array(T + 11)
+    let last = 0
+    for (let t = T + 10; t >= 0; t--) { const v = byMin.get(t)?.get(id); if (v) last = v; path[t] = last }     // a minute with no trade keeps the last price
+    if (!path[0] || !path[T]) continue
+    const mv: number[] = []
+    for (let t = T + 10; t > T; t--) if (path[t] && path[t - 1]) mv.push(ticksBetween(path[t], path[t - 1]))
+    if (mv.length < 6) continue
+    const m = avg(mv), sd = Math.sqrt(mv.reduce((a, x) => a + (x - m) ** 2, 0) / (mv.length - 1))
+    out.push({ month, rt, n, T, px: path, won: winners.includes(id), sd, raceVol: volAt(T) })
+  }
+}
+
+type FavRule = { T: number; stop: ['none', 0] | ['ticks', number] | ['vol', number]; tp: number; late: number; final: 'off' | 'run' }
+// One trade: back at the price at T, walk minute by minute to the off. Out (lay one tick worse) if it
+// drifts to the stop, shortens to the take-profit, or (late) drifts this many ticks in one minute in
+// the last 3 minutes (money coming in against it; a stand-in until there's volume data). Otherwise
+// hedge at the off, or let the back bet run to the result.
+function runFav(f: FavPath, r: FavRule): number | null {
+  if (f.T !== r.T) return null
+  const entry = f.px[r.T]
+  const S = r.stop[0] === 'ticks' ? r.stop[1] : r.stop[0] === 'vol' ? Math.max(2, Math.ceil(r.stop[1] * Math.max(0.3, f.sd) * Math.sqrt(r.T))) : Infinity
+  for (let t = r.T - 1; t >= 1; t--) {
+    const p = f.px[t], mv = ticksBetween(entry, p)
+    if (mv >= S || (r.tp && mv <= -r.tp) || (r.late && t <= 3 && ticksBetween(f.px[t + 1], p) >= r.late)) return hedge('back', entry, p)
+  }
+  return r.final === 'off' ? hedge('back', entry, f.px[0]) : f.won ? (entry - 1) * (1 - C) : -1
+}
+
+function favouriteTrading(favs: FavPath[], cut: string): { lines: string[]; found: Found[] } {
+  const L: string[] = ['', '### 9. Trading a clear favourite: volatility, stop losses and option ideas', '']
+  if (favs.length < 2000) { L.push('Not enough minute-by-minute history for favourites under 2.0 yet.'); return { lines: L, found: [] } }
+  L.push(`${favs.length.toLocaleString('en-GB')} cases of a favourite priced under 2.0 at 30, 20 or 10 minutes before the off, with its price every minute to the off. Prices are last traded prices; in at the price, out one tick worse, after commission, per £1.`, '')
+
+  // A. drift and wobble by time and price (theta and volatility)
+  const rowsA: (string | number)[][] = []
+  for (const T of FAV_T) for (const [lo, hi, nm] of [[1, 1.5, 'under 1.5'], [1.5, 2, '1.5 to 2.0']] as const) {
+    const xs = favs.filter(f => f.T === T && f.px[T] >= lo && f.px[T] < hi)
+    if (xs.length < 100) continue
+    const mv = xs.map(f => ticksBetween(f.px[T], f.px[0]))
+    const m = avg(mv), sd = Math.sqrt(mv.reduce((a, x) => a + (x - m) ** 2, 0) / Math.max(1, mv.length - 1))
+    const held = xs.map(f => hedge('back', f.px[T], f.px[0])), run = xs.map(f => f.won ? (f.px[T] - 1) * (1 - C) : -1)
+    rowsA.push([`${T} min, ${nm}`, xs.length.toLocaleString('en-GB'), sgn1(m, 2), `${Math.round(mv.filter(v => v < 0).length / mv.length * 100)}% / ${Math.round(mv.filter(v => v > 0).length / mv.length * 100)}%`, fx(sd, 1), fx(sd / Math.sqrt(T), 2), pct(avg(held), 2), pct(avg(run), 2)])
+  }
+  L.push('**How a clear favourite\'s price behaves on the way to the off.** Move in ticks (minus = shortened). Wobble = the spread of where it ends up; per minute = that ÷ √minutes, the volatility an options trader would quote. If prices were a fair random walk, the average move would be about 0 and the returns slightly negative (the spread and commission).', '')
+  L.push(table(['Back at', 'Cases', 'Average move to the off', 'Shortened / drifted', 'Wobble (ticks)', 'Per minute', 'Back, hedge at the off', 'Back, let it run'], rowsA), '')
+
+  // B. volatility clustering: does the wobble before entry predict the wobble after?
+  const sds = favs.map(f => f.sd).sort((a, b) => a - b), q1 = sds[Math.floor(sds.length / 3)], q2 = sds[Math.floor(sds.length * 2 / 3)]
+  const realised = (f: FavPath) => { const mv: number[] = []; for (let t = f.T; t > 0; t--) mv.push(ticksBetween(f.px[t], f.px[t - 1])); const m = avg(mv); return Math.sqrt(mv.reduce((a, x) => a + (x - m) ** 2, 0) / Math.max(1, mv.length - 1)) }
+  const rowsB: (string | number)[][] = []
+  for (const [nm, test] of [[`quiet (under ${fx(q1, 2)})`, (f: FavPath) => f.sd < q1], ['normal', (f: FavPath) => f.sd >= q1 && f.sd < q2], [`volatile (${fx(q2, 2)}+)`, (f: FavPath) => f.sd >= q2]] as const) {
+    const xs = favs.filter(test)
+    rowsB.push([nm, xs.length.toLocaleString('en-GB'), fx(avg(xs.map(f => f.sd)), 2), fx(avg(xs.map(realised)), 2), fx(avg(xs.map(f => Math.abs(ticksBetween(f.px[f.T], f.px[0])))), 1), sgn1(avg(xs.map(f => ticksBetween(f.px[f.T], f.px[0]))), 2)])
+  }
+  L.push('', '**Is volatility predictable?** Favourites split by how much their price wobbled in the 10 minutes before the bet (ticks per minute), against how much it wobbled afterwards. In options, volatility clusters: calm stays calm, busy stays busy, even though the direction can\'t be predicted. If that holds here, stops and targets can be sized to the market instead of fixed.', '')
+  L.push(table(['Wobble before (ticks/min)', 'Cases', 'Before', 'After (to the off)', 'Average size of move', 'Average direction'], rowsB), '')
+
+  // C. barrier test: does option maths predict how often a drift stop gets hit?
+  const rowsC: (string | number)[][] = []
+  const bins = [[0, 0.1], [0.1, 0.25], [0.25, 0.5], [0.5, 0.75], [0.75, 1.01]]
+  const pred: { p: number; hit: boolean }[] = []
+  for (const f of favs) for (const S of [3, 6, 10]) {
+    const sig = Math.max(0.3, f.sd) * Math.sqrt(f.T)
+    let hit = false
+    for (let t = f.T - 1; t >= 0 && !hit; t--) if (ticksBetween(f.px[f.T], f.px[t]) >= S) hit = true
+    pred.push({ p: Math.min(1, 2 * (1 - normCdf(S / sig))), hit })
+  }
+  for (const [lo, hi] of bins) {
+    const xs = pred.filter(x => x.p >= lo && x.p < hi)
+    if (xs.length < 100) continue
+    rowsC.push([`${Math.round(lo * 100)}% to ${Math.round(Math.min(1, hi) * 100)}%`, xs.length.toLocaleString('en-GB'), pct(avg(xs.map(x => x.p))).replace('+', ''), pct(xs.filter(x => x.hit).length / xs.length).replace('+', '')])
+  }
+  L.push('', '**Do stop losses behave like option barriers?** For stops 3, 6 and 10 ticks above the entry, the chance option maths gives of the price touching the stop before the off (from the volatility before the bet), against how often it really did. If the two columns match, the cost of a stop can be worked out in advance; if stops get hit more often, betting prices jump more than a random walk (fat tails, like markets in a panic).', '')
+  L.push(table(['Option maths says', 'Cases', 'Predicted', 'Actually hit'], rowsC), '')
+
+  // D. the rules: back the favourite with stops, targets and a late-drift exit
+  const rules: { name: string; make: (f: FavPath) => Bet | null }[] = []
+  const stops: FavRule['stop'][] = [['none', 0], ['ticks', 3], ['ticks', 6], ['ticks', 10], ['vol', 1], ['vol', 1.5], ['vol', 2]]
+  for (const T of FAV_T) for (const stop of stops) for (const tp of [0, 3, 6]) for (const late of [0, 1, 2]) for (const final of ['off', 'run'] as const) {
+    const r: FavRule = { T, stop, tp, late, final }
+    const parts = [`Back the favourite under 2.0 at ${T} min`, stop[0] === 'ticks' ? `stop ${stop[1]} ticks` : stop[0] === 'vol' ? `stop ${stop[1]}× its volatility` : 'no stop', tp ? `take profit ${tp} ticks` : '', late ? `out if it drifts ${late}+ ticks in a minute near the off` : '', final === 'off' ? 'else hedge at the off' : 'else let it run']
+    rules.push({ name: parts.filter(Boolean).join(', '), make: f => { const v = runFav(f, r); return v === null ? null : { month: f.month, value: 0, actual: v } } })
+  }
+  const F: Filter<FavPath>[] = [{ name: 'all', group: 'all', test: () => true }]
+  F.push({ name: 'priced under 1.5', group: 'band', test: f => f.px[f.T] < 1.5 }, { name: 'priced 1.5 to 2.0', group: 'band', test: f => f.px[f.T] >= 1.5 })
+  F.push({ name: 'quiet price', group: 'vol', test: f => f.sd < q1 }, { name: 'normal price', group: 'vol', test: f => f.sd >= q1 && f.sd < q2 }, { name: 'volatile price', group: 'vol', test: f => f.sd >= q2 })
+  for (const [lo, hi, nm] of [[-99, -3, 'shortened 3+ ticks in the 10 min before'], [-2, 2, 'steady in the 10 min before'], [3, 99, 'drifted 3+ ticks in the 10 min before']] as const) F.push({ name: nm, group: 'trend', test: f => { const v = ticksBetween(f.px[f.T + 10] || f.px[f.T], f.px[f.T]); return v >= lo && v <= hi } })
+  for (const rt of Array.from(new Set(favs.map(f => f.rt)))) F.push({ name: rt, group: 'rtype', test: f => f.rt === rt })
+  for (const [lo, hi] of [[2, 7], [8, 11], [12, 99]]) F.push({ name: `${lo}${hi === 99 ? '+' : ` to ${hi}`} runners`, group: 'field', test: f => f.n >= lo && f.n <= hi })
+  const res = search(favs, rules, F, cut, false)
+  L.push('', '**Rules: back the favourite with a stop loss.** Every combination of entry time, stop (fixed ticks or sized to the price\'s own volatility, the option way), take profit, a late-drift exit, and hedging at the off or letting it run; with price, volatility, recent trend, race type and field-size filters.', '')
+  L.push(...resultsBlock('favourite trades (entry time, stop loss, take profit, late-drift exit, hedge or let it run; with filters)', res.found, res.tested, true))
+  L.push('The late-drift exit uses the price drifting as a stand-in for money coming in against the favourite. With the live key, the recorder sees the money matched on each horse, so this can become the real thing: get out when the money traded at the lay price outweighs the money at the back price.', '')
+  return { lines: L, found: res.found }
 }
 
 // ------------------------------------------------------------------ football in play: Over/Under 2.5 and the draw
@@ -905,8 +1025,9 @@ function footballInPlay(matches: Match[], cut: string): { lines: string[]; found
 // 0-1 and 1-1, and older matches count less (time decay, xi per day). The model is refitted at
 // the start of every month using only earlier matches, so every prediction is made the way it
 // would have been at the time. Scores come from the Correct Score market's result.
-type FSel = { key: 'H' | 'D' | 'A' | 'O' | 'U' | 'BY' | 'BN'; px60: number | null; close: number | null; won: boolean }
-type FMatch = { t: number; month: string; country: string; home: string; away: string; hg: number | null; ag: number | null; sels: FSel[] }
+type FSel = { key: 'H' | 'D' | 'A' | 'O' | 'U' | 'BY' | 'BN'; px60: number | null; px10: number | null; close: number | null; won: boolean }
+// dc: the Dixon-Coles forecast for this match, made from earlier matches only (filled in by dixonColes)
+type FMatch = { t: number; month: string; country: string; home: string; away: string; hg: number | null; ag: number | null; sels: FSel[]; dc?: Record<FSel['key'], number> }
 
 function footballMatches(d: HistDay): FMatch[] {
   const { markets, snaps } = expandHistory(d, 'football')
@@ -924,9 +1045,9 @@ function footballMatches(d: HistDay): FMatch[] {
       else if (/any other home/i.test(w)) { f.hg = 4; f.ag = 1 } else if (/any other away/i.test(w)) { f.hg = 1; f.ag = 4 } else if (/any other draw/i.test(w)) { f.hg = 4; f.ag = 4 }
       continue
     }
-    const path = pickPath(m, snaps.get(m.market_id) ?? [], [3600], 300)
+    const path = pickPath(m, snaps.get(m.market_id) ?? [], [3600, 600], 300)
     const px = (o: string, id: number) => { const r = path[o]?.runners.find(x => x[0] === id); return r ? (r[1] ?? r[5]) : null }
-    const add = (key: FSel['key'], id: number | undefined) => { if (id === undefined) return; f!.sels.push({ key, px60: px('3600', id), close: px(OFF, id), won: m.winners!.includes(id) }) }
+    const add = (key: FSel['key'], id: number | undefined) => { if (id === undefined) return; f!.sels.push({ key, px60: px('3600', id), px10: px('600', id), close: px(OFF, id), won: m.winners!.includes(id) }) }
     if (m.market_type === 'MATCH_ODDS') { add('H', m.runners[0]?.id); add('A', m.runners[1]?.id); add('D', m.runners.find(r => /draw/i.test(r.name))?.id) }
     if (m.market_type === 'OVER_UNDER_25') { add('O', m.runners.find(r => /over/i.test(r.name))?.id); add('U', m.runners.find(r => /under/i.test(r.name))?.id) }
     if (m.market_type === 'BOTH_TEAMS_TO_SCORE') { add('BY', m.runners.find(r => /yes/i.test(r.name))?.id); add('BN', m.runners.find(r => /no/i.test(r.name))?.id) }
@@ -1017,6 +1138,7 @@ function dixonColes(matches: FMatch[], cut: string): { lines: string[]; found: F
     for (const m of matches.filter(x => x.month === mo)) {
       const preds = fits.map(f => predictDC(f, m))
       if (!preds[0]) continue
+      m.dc = preds[0]
       const groups: [DCItem['mkt'], FSel['key'][]][] = [['MO', ['H', 'D', 'A']], ['OU', ['O', 'U']], ['BTTS', ['BY', 'BN']]]
       for (const [mkt, keys] of groups) {
         const ss = keys.map(k => m.sels.find(x => x.key === k)).filter((x): x is FSel => !!x && !!x.close)
@@ -1226,4 +1348,4 @@ function resultsBlock(what: string, found: Found[], tested: number, trading: boo
 
 if (process.env.SCOUT_NO_MAIN !== '1') main().then(() => process.exit(0), e => { log.error('Scout stopped:', errText(e)); process.exit(1) })
 
-export { tennisSwings, tennisInPlay }
+export { tennisSwings, tennisInPlay, favouriteTrading }
