@@ -19,6 +19,7 @@ import { SiteIdea, toDateStr, RankableItem, rankTop, TOP5_COLOR } from '@/compon
 import { HomeDaysBoard } from '@/components/home/HomeDaysBoard'
 import { FocusSessionsToday } from '@/components/home/FocusSessionsToday'
 import { TodaysPhysical } from '@/components/home/TodaysPhysical'
+import { SeoStrip, SocialStrip } from '@/components/home/SeoAndSocials'
 import { WeeklyTargets } from '@/components/home/WeeklyTargets'
 import { LiveClock } from '@/components/home/LiveClock'
 import { FocusCheck } from '@/components/home/FocusCheck'
@@ -500,6 +501,9 @@ export default function Home() {
               {tile('Vault', String(n('vault')), 'to read', n('vault') ? TOP5_COLOR.vault : D.teal, () => navTo('vault'))}
               {tile('Site ideas', String(ideas.length), 'parked', D.vio, () => navTo('ideas'))}
             </Grid>
+
+            <SocialStrip />
+            <SeoStrip />
 
             {/* Top 3 in each */}
             <Grid min={250}>

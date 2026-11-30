@@ -44,6 +44,7 @@ export type Deps = {
   backBet: (month: string, price: number, p: number, won: boolean) => BetLike
   layBet: (month: string, price: number, p: number, won: boolean) => BetLike
   pBets: (bets: BetLike[], t: number) => number
+  hedge: (side: 'back' | 'lay', entry: number, exit: number) => number   // in at entry, out one tick worse, after commission, per £1
 }
 
 // ------------------------------------------------------------------ the conditional logit
@@ -196,21 +197,22 @@ export function selfTest(d: Deps): string[] {
 }
 
 // ------------------------------------------------------------------ shared report pieces
-type Var = { name: string; col: number }
+export type Var = { name: string; col: number }
 // Price + each variable against price alone, on the later months.
-function variableTable(train: Group[], test: Group[], k: number, priceCols: number[], vars: Var[], baseTest: Float64Array): (string | number)[][] {
+export function variableTable(train: Group[], test: Group[], k: number, priceCols: number[], vars: Var[], baseTest: Float64Array): (string | number)[][] {
   return vars.map(v => {
     const pick = [...priceCols, v.col]
     const f = fit(cols(train, k, pick), pick.length)
     const g = gainTest(baseTest, llEach(cols(test, k, pick), f.beta))
     const w = f.beta[pick.length - 1], se = f.se[pick.length - 1]
     const z = se ? w / se : 0
-    const verdict = g.p < 0.05 && g.perRace > 0 ? '✓ adds to the price' : Math.abs(z) > 2 ? 'real on old months, not on new' : 'already in the price'
+    // both halves must agree: a clear weight on the earlier months AND better forecasts on the later months
+    const verdict = g.p < 0.05 && g.perRace > 0 ? (Math.abs(z) >= 2 ? '✓ adds to the price' : 'weak: only shows on the later months') : Math.abs(z) >= 2 ? 'real on old months, not on new' : 'already in the price'
     return [v.name, `${fx(w, 3)} (z ${fx(z, 1)})`, fx(g.perRace * 1000, 2), pfmt(g.p), verdict]
   })
 }
 
-function betRows(d: Deps, label: string, bets: BetLike[]): (string | number)[] {
+export function betRows(d: Deps, label: string, bets: BetLike[]): (string | number)[] {
   const byM = new Map<string, number>()
   for (const b of bets) byM.set(b.month, (byM.get(b.month) ?? 0) + b.actual)
   const t = tOf(bets.map(b => b.actual))
@@ -306,7 +308,7 @@ export function racingBenter(runners: RRunner[], cut: string, i20: number, i60: 
   L.push('', '**Does each variable add anything to the price?** Price + that one variable, against price alone, on the later months:', '')
   const vars: Var[] = [{ name: "Today's move 60→20 min (market)", col: 1 }, { name: "Today's price vs last SP (market)", col: 2 }, ...FUND.map((nm, j) => ({ name: nm, col: 3 + j }))]
   L.push(table(['Variable', 'Weight (z)', 'Gain per 1,000 races', 'p', 'Verdict'], variableTable(train, test, k, [0], vars, mktTest)), '')
-  L.push('Weight: + means runners with more of it win more often than their price says, − less often. The z is from the earlier months; the gain and p are on the later months only, which is the real test.', '')
+  L.push('Weight: + means runners with more of it win more often than their price says, − less often. The z is from the earlier months; the gain and p are on the later months only. A variable only gets ✓ when both agree (z of 2+ on the earlier months and p below 0.05 on the later ones), so one lucky half can\'t pass it.', '')
 
   // 3. calibration of the combined model
   const pComb = s2test.map(g => probs(g, comb.beta))
@@ -469,8 +471,7 @@ const ll1 = (p: number, y: number) => Math.log(Math.max(1e-12, y ? p : 1 - p))
 
 export function overUnderBlend(matches: OUMatch[], d: Deps): string[] {
   const L: string[] = ['', '### Over 2.5: the market plus the score model (does the model\'s disagreement add value?)', '']
-  type Item = { month: string; pm: number; pm60: number | null; pb: number; won: boolean; pxO: number; pxU: number }
-  const items: Item[] = []
+  const items: BlendItem[] = []
   for (const m of [...matches].sort((a, b) => a.t - b.t)) {
     const O = m.sels.find(s => s.key === 'O'), U = m.sels.find(s => s.key === 'U')
     if (!m.dc || !O || !U || !O.px10 || !U.px10 || O.won === U.won) continue
@@ -482,11 +483,19 @@ export function overUnderBlend(matches: OUMatch[], d: Deps): string[] {
     items.push({ month: m.month, pm: Math.min(0.97, Math.max(0.03, pm)), pm60, pb, won: O.won, pxO: O.px10, pxU: U.px10 })
   }
   if (items.length < 3000) { L.push(`Needs the Dixon-Coles forecasts from the Correct Score results (${items.length.toLocaleString('en-GB')} matches with a forecast and prices 10 minutes before kick-off so far).`); return L }
+  L.push(`${items.length.toLocaleString('en-GB')} matches with Over/Under prices 10 minutes before kick-off and a Dixon-Coles forecast made from earlier matches only.`, '')
+  L.push(...blendReport(items, d, 'the score model'))
+  return L
+}
+
+export type BlendItem = { month: string; pm: number; pm60: number | null; pb: number; won: boolean; pxO: number; pxU: number }
+// The shared report: A (market), B (a model), C (market + α + β × disagreement), walk-forward.
+export function blendReport(items: BlendItem[], d: Deps, model: string): string[] {
+  const L: string[] = []
   const months = Array.from(new Set(items.map(i => i.month))).sort()
-  L.push(`${items.length.toLocaleString('en-GB')} matches with Over/Under prices 10 minutes before kick-off and a Dixon-Coles forecast made from earlier matches only (${months[0]} to ${months[months.length - 1]}).`, '')
 
   // 1. the disagreement table: no fitting at all, so every month counts
-  L.push('**Where the score model disagrees with the market** (model chance of Over minus the market\'s, in points). If the model is just wrong, the actual rate follows the market; if its disagreement carries information, the actual rate moves towards the model. The return backs the side the model prefers, at the 10-minute price one tick worse, after commission.', '')
+  L.push(`**Where ${model} disagrees with the market** (its chance of Over minus the market's, in points). If the model is just wrong, the actual rate follows the market; if its disagreement carries information, the actual rate moves towards the model. The return backs the side the model prefers, at the 10-minute price one tick worse, after commission.`, '')
   const bands: [number, number, string][] = [[-1, -0.1, '10+ below'], [-0.1, -0.05, '5 to 10 below'], [-0.05, -0.02, '2 to 5 below'], [-0.02, 0.02, 'within 2'], [0.02, 0.05, '2 to 5 above'], [0.05, 0.1, '5 to 10 above'], [0.1, 1, '10+ above']]
   const drows: (string | number)[][] = []
   for (const [lo, hi, nm] of bands) {
@@ -500,7 +509,7 @@ export function overUnderBlend(matches: OUMatch[], d: Deps): string[] {
   L.push(table(['Model vs market', 'Matches', 'Market says', 'Model says', 'Actually over', 'Return', 'p'], drows), '')
 
   // 2. forecasts A, B, C walk-forward: fit on everything before each 3-month block, predict the block
-  type Spec = { name: string; k: number; row: (i: Item) => LRow | null }
+  type Spec = { name: string; k: number; row: (i: BlendItem) => LRow | null }
   const specs: Spec[] = [
     { name: 'C. Market + α + β × disagreement', k: 2, row: i => ({ x: [1, logit(i.pb) - logit(i.pm)], off: logit(i.pm), y: i.won ? 1 : 0 }) },
     { name: 'C + the price move from 60 to 10 min', k: 3, row: i => i.pm60 === null ? null : ({ x: [1, logit(i.pb) - logit(i.pm), logit(i.pm) - logit(Math.min(0.97, Math.max(0.03, i.pm60)))], off: logit(i.pm), y: i.won ? 1 : 0 }) },
@@ -533,12 +542,12 @@ export function overUnderBlend(matches: OUMatch[], d: Deps): string[] {
   L.push('', `**Forecast quality on ${judged.length.toLocaleString('en-GB')} matches, predicted block by block** (each 3-month block from models fitted only on the months before it; log loss, lower is better):`, '')
   L.push(table(['Forecast', 'Log loss', 'Gain on A per 1,000 matches'], [
     lossRow('A. Market alone (10 min before)', llA, false),
-    lossRow('B. Score model alone', llB, true),
+    lossRow(`B. ${model[0].toUpperCase() + model.slice(1)} alone`, llB, true),
     ...res.map(r => lossRow(r.name, r.ll, true)),
   ]), '')
   const c = res[0]
   const bFinal = c.final.beta[1], bSe = c.final.se[1]
-  L.push(`**β (how far to move from the market towards the model): ${fx(bFinal, 3)} ± ${fx(bSe, 3)}** on all matches; it ranged from ${fx(Math.min(...c.betas), 3)} to ${fx(Math.max(...c.betas), 3)} across the walk-forward fits. ${bFinal - 2 * bSe > 0 ? `Clearly above 0: the score model's disagreement carries information the market hasn't fully priced, and the best blend moves about ${Math.round(bFinal * 100)}% of the way towards the model.` : bFinal + 2 * bSe < 0 ? 'Below 0: when the model disagrees, the market tends to be right and the model wrong (the market knows things the model doesn\'t, such as team news), so the disagreement is a signal to trust the price, not to bet.' : 'Not clearly above 0: at 10 minutes before kick-off the market already contains what this score model knows.'} α (a constant tilt towards Over or Under): ${fx(c.final.beta[0], 3)}.`, '')
+  L.push(`**β (how far to move from the market towards the model): ${fx(bFinal, 3)} ± ${fx(bSe, 3)}** on all matches; it ranged from ${fx(Math.min(...c.betas), 3)} to ${fx(Math.max(...c.betas), 3)} across the walk-forward fits. ${bFinal - 2 * bSe > 0 ? `Clearly above 0: ${model}'s disagreement carries information the market hasn't fully priced, and the best blend moves about ${Math.round(bFinal * 100)}% of the way towards the model.` : bFinal + 2 * bSe < 0 ? 'Below 0: when the model disagrees, the market tends to be right and the model wrong (the market knows things the model doesn\'t, such as team news), so the disagreement is a signal to trust the price, not to bet.' : `Not clearly above 0: at 10 minutes before kick-off the market already contains what ${model} knows.`} α (a constant tilt towards Over or Under): ${fx(c.final.beta[0], 3)}.`, '')
   if (res[1] && res[1].final.se[2] < 0.9) L.push(`The price move from 60 to 10 minutes (team news and late money) gets a weight of ${fx(res[1].final.beta[2], 3)} ± ${fx(res[1].final.se[2], 3)}: ${Math.abs(res[1].final.beta[2]) > 2 * res[1].final.se[2] ? (res[1].final.beta[2] > 0 ? 'the move tends to continue (the price under-reacts to news)' : 'the move tends to overshoot (the price over-reacts)') : 'no sign the price under- or over-reacts; the news is priced in'}.`, '')
 
   // 3. calibration of C

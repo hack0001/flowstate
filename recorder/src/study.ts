@@ -28,6 +28,7 @@ import { HISTORY_BUCKET, expandHistory, historyPath, type HistDay, type HistInde
 import { pickPath, OFF } from '../../lib/betfair/insights'
 import { ladderMid, tickDown, tickUp, ticksBetween } from '../../lib/betfair/ticks'
 import { footballBenter, overUnderBlend, racingBenter, selfTest, type Deps } from './benter'
+import { impliedSection } from './implied'
 
 const C = 0.05                                      // commission on net winnings
 const REPORT_DIR = 'reports'
@@ -353,7 +354,7 @@ async function main() {
   const fv = favouriteTrading(favs, cut)
   L.push(...fv.lines)
   // 8. Benter: a form model combined with the market price (and a known-answer test of the method first)
-  const deps: Deps = { backBet, layBet, pBets: (b, t) => pBets(b as Bet[], t) }
+  const deps: Deps = { backBet, layBet, pBets: (b, t) => pBets(b as Bet[], t), hedge }
   try { L.push('', ...selfTest(deps)); L.push(...racingBenter(runners, cut, ri(1200), ri(3600), deps)) } catch (e) { log.warn('Benter racing skipped:', errText(e)); L.push('', '### 8. Benter model', '', `Skipped: ${errText(e)}`) }
 
   // ================================================================ football
@@ -408,6 +409,7 @@ async function main() {
     L.push(...dc.lines)
     dcFound = dc.found
     try { L.push(...footballBenter(fmatches, fcut, deps)) } catch (e) { log.warn('Benter football skipped:', errText(e)); L.push('', '### Benter model for football', '', `Skipped: ${errText(e)}`) }
+    try { L.push(...impliedSection(fmatches, fcut, deps)) } catch (e) { log.warn('Implied section skipped:', errText(e)); L.push('', '## Football: markets against each other', '', `Skipped: ${errText(e)}`) }
     try { L.push(...overUnderBlend(fmatches, deps)) } catch (e) { log.warn('Over/Under blend skipped:', errText(e)); L.push('', '### Over 2.5: market plus the score model', '', `Skipped: ${errText(e)}`) }
   }
 
@@ -1025,7 +1027,7 @@ function footballInPlay(matches: Match[], cut: string): { lines: string[]; found
 // 0-1 and 1-1, and older matches count less (time decay, xi per day). The model is refitted at
 // the start of every month using only earlier matches, so every prediction is made the way it
 // would have been at the time. Scores come from the Correct Score market's result.
-type FSel = { key: 'H' | 'D' | 'A' | 'O' | 'U' | 'BY' | 'BN'; px60: number | null; px10: number | null; close: number | null; won: boolean }
+type FSel = { key: 'H' | 'D' | 'A' | 'O' | 'U' | 'BY' | 'BN'; px120: number | null; px60: number | null; px10: number | null; close: number | null; won: boolean }
 // dc: the Dixon-Coles forecast for this match, made from earlier matches only (filled in by dixonColes)
 type FMatch = { t: number; month: string; country: string; home: string; away: string; hg: number | null; ag: number | null; sels: FSel[]; dc?: Record<FSel['key'], number> }
 
@@ -1045,9 +1047,9 @@ function footballMatches(d: HistDay): FMatch[] {
       else if (/any other home/i.test(w)) { f.hg = 4; f.ag = 1 } else if (/any other away/i.test(w)) { f.hg = 1; f.ag = 4 } else if (/any other draw/i.test(w)) { f.hg = 4; f.ag = 4 }
       continue
     }
-    const path = pickPath(m, snaps.get(m.market_id) ?? [], [3600, 600], 300)
+    const path = pickPath(m, snaps.get(m.market_id) ?? [], [7200, 3600, 600], 300)
     const px = (o: string, id: number) => { const r = path[o]?.runners.find(x => x[0] === id); return r ? (r[1] ?? r[5]) : null }
-    const add = (key: FSel['key'], id: number | undefined) => { if (id === undefined) return; f!.sels.push({ key, px60: px('3600', id), px10: px('600', id), close: px(OFF, id), won: m.winners!.includes(id) }) }
+    const add = (key: FSel['key'], id: number | undefined) => { if (id === undefined) return; f!.sels.push({ key, px120: px('7200', id), px60: px('3600', id), px10: px('600', id), close: px(OFF, id), won: m.winners!.includes(id) }) }
     if (m.market_type === 'MATCH_ODDS') { add('H', m.runners[0]?.id); add('A', m.runners[1]?.id); add('D', m.runners.find(r => /draw/i.test(r.name))?.id) }
     if (m.market_type === 'OVER_UNDER_25') { add('O', m.runners.find(r => /over/i.test(r.name))?.id); add('U', m.runners.find(r => /under/i.test(r.name))?.id) }
     if (m.market_type === 'BOTH_TEAMS_TO_SCORE') { add('BY', m.runners.find(r => /yes/i.test(r.name))?.id); add('BN', m.runners.find(r => /no/i.test(r.name))?.id) }

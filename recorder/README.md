@@ -125,6 +125,8 @@ It measures every idea against the efficient price (Betfair SP for racing, the l
 
 It also fits Bill Benter's model (`src/benter.ts`): a fundamental model of each runner's chance from form (racing) or team strength (football: Elo, recent points, rest, over-2.5 rate), combined with the market price at bet time. Each variable is tested as price + that variable against price alone, on later months only, so you see which ones add something the market hasn't priced. A known-answer test on made-up races runs first, to prove the method finds a real factor and ignores a useless one. To add a new variable later (ratings, trainer, jockey, xG), add it as a column there and it gets the same test.
 
+For football it also tests markets against each other (`src/implied.ts`, ideas from the Sportshacker blog): whether the Match Odds price, turned into a score grid, agrees with the Over/Under price; whether team ratings implied by recent closing prices predict where an early price will move by kick-off (a pre-match trade); and whether the market's view or the Dixon-Coles results model is right when they disagree.
+
 ## Day to day
 
 | To… | Run on the server |
