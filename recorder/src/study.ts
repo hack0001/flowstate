@@ -56,9 +56,10 @@ function layActual(price: number, won: boolean) { return won ? -(price - 1) : 1 
 
 // `ex` (when the market's chance is known): lets the scout run an exact check on the number of winners,
 // which matters for lay bets at big prices (rare, huge losses) where the t-test is badly fooled.
-type Bet = { month: string; value: number; actual: number; ex?: { p: number; won: boolean; lay: boolean } }
+// risk: what's lost per £1 of stake if it loses (1 for backs and hedged trades; price − 1 for lays, the liability)
+type Bet = { month: string; value: number; actual: number; ex?: { p: number; won: boolean; lay: boolean }; risk?: number }
 const backBet = (month: string, price: number, p: number, won: boolean): Bet => ({ month, value: backValue(price, p), actual: backActual(price, won), ex: { p, won, lay: false } })
-const layBet = (month: string, price: number, p: number, won: boolean): Bet => ({ month, value: layValue(price, p), actual: layActual(price, won), ex: { p, won, lay: true } })
+const layBet = (month: string, price: number, p: number, won: boolean): Bet => ({ month, value: layValue(price, p), actual: layActual(price, won), ex: { p, won, lay: true }, risk: Math.max(0.01, price - 1) })
 
 // Chance of a winner count at least this good if the market's chances were right
 // (lay: this few winners or fewer; back: this many or more). Exact (Poisson-binomial) while
@@ -192,7 +193,45 @@ function footballSelections(days: HistDay[]): Sel[] {
 // knownAt (on filters): seconds before the start when the filter's information is available;
 // a rule that bets earlier than that can't use it (that would be using the future).
 type Cond = Filter<Runner>
-type Found = { rule: string; train: Summary; test: Summary; all: Summary; pTrain: number; pTest: number; pAll: number; q: number; passed: boolean }
+type Found = { rule: string; train: Summary; test: Summary; all: Summary; pTrain: number; pTest: number; pAll: number; q: number; passed: boolean; staking?: (string | number)[][] }
+
+// ------------------------------------------------------------------ staking plans for systems that pass
+// Each passed system's bets in date order, from a £1,000 bank, three ways:
+//   level stakes     £10 a bet (for lays that's £10 of backer's stake, so the liability is £10 × (price − 1))
+//   1% at risk       1% of the current bank at risk each bet: the stake for backs and trades, the liability for lays
+//   quarter Kelly    the share Kelly says, from the edge and spread of the bets in EARLIER months only (no
+//                    peeking), a quarter of it, capped at 5% of the bank at risk; nothing until 50 earlier bets
+// Every plan is capped at £100 at risk per bet: markets won't take stakes that grow forever without the price moving.
+// Return on money at risk matters most for lays: +80% on the backer's stake can be about 2% on the liability.
+function stakingPlans(bets: Bet[]): (string | number)[][] {
+  const bs = [...bets].sort((a, b) => a.month < b.month ? -1 : a.month > b.month ? 1 : 0)
+  const plan = (sizeAt: (bank: number, i: number, risk: number) => number) => {
+    let bank = 1000, peak = 1000, mdd = 0
+    const byM = new Map<string, number>()
+    bs.forEach((b, i) => {
+      const risk = b.risk ?? 1, stake = Math.max(0, Math.min(sizeAt(bank, i, risk), 100 / risk, Math.max(0, bank) / risk))
+      const pl = stake * b.actual
+      bank += pl; byM.set(b.month, (byM.get(b.month) ?? 0) + pl)
+      peak = Math.max(peak, bank); mdd = Math.max(mdd, (peak - bank) / peak)
+    })
+    const months = [...byM.values()]
+    return { bank, mdd, worst: Math.min(0, ...months), up: months.filter(v => v > 0).length, n: months.length }
+  }
+  // edge and spread per £1 at risk, from bets before index i's month
+  const monthStart = new Map<string, number>()
+  bs.forEach((b, i) => { if (!monthStart.has(b.month)) monthStart.set(b.month, i) })
+  const pre: { e: number; v: number; n: number }[] = []
+  { let s = 0, s2 = 0; const cum: [number, number][] = []; bs.forEach(b => { const x = b.actual / (b.risk ?? 1); s += x; s2 += x * x; cum.push([s, s2]) })
+    bs.forEach((b, i) => { const k = monthStart.get(b.month)!; if (k < 50) { pre.push({ e: 0, v: 1, n: k }); return } const [cs, cs2] = cum[k - 1]; const e = cs / k, v = Math.max(1e-6, cs2 / k - e * e); pre.push({ e, v, n: k }) }) }
+  const totalRisk = bs.reduce((a, b) => a + (b.risk ?? 1), 0), totalPl = bs.reduce((a, b) => a + b.actual, 0)
+  const rows: (string | number)[][] = []
+  const fmt = (r: ReturnType<typeof plan>) => [`£${Math.round(r.bank).toLocaleString('en-GB')}`, `${Math.round(r.mdd * 100)}%`, r.worst < 0 ? `−£${Math.round(-r.worst).toLocaleString('en-GB')}` : 'no losing month', `${r.up}/${r.n}`]
+  rows.push(['Level stakes (£10 a bet)', ...fmt(plan(() => 10))])
+  rows.push(['1% of the bank at risk each bet', ...fmt(plan((bank, _i, risk) => bank * 0.01 / risk))])
+  rows.push(['Quarter Kelly, learned from earlier months (max 5% at risk)', ...fmt(plan((bank, i, risk) => { const p = pre[i]; if (p.n < 50 || p.e <= 0) return 0; return bank * Math.min(0.05, 0.25 * p.e / p.v) / risk }))])
+  rows.push([`Return on money at risk: ${totalRisk ? (totalPl / totalRisk * 100).toFixed(2) : '0'}% (${bs.length.toLocaleString('en-GB')} bets)`, '', '', '', ''])
+  return rows
+}
 
 // ------------------------------------------------------------------ p-values and the luck check
 // p: the chance of a profit at least this big if the rule really had no edge (one-sided, from t).
@@ -244,6 +283,7 @@ function search<T extends { month: string }>(items: T[], rules: { name: string; 
     combos.push({ name: `${filters[i].name} + ${filters[j].name}`, idx: [i, j], knownAt: Math.min(filters[i].knownAt ?? Infinity, filters[j].knownAt ?? Infinity) })
   }
   const found: Found[] = []
+  const where = new Map<string, [typeof rules[number], Combo]>()
   let tested = 0
   for (const r of rules) {
     const rb: [number, Bet][] = []
@@ -256,10 +296,18 @@ function search<T extends { month: string }>(items: T[], rules: { name: string; 
       if (c.idx.length === 1) { const m = masks[c.idx[0]]; for (const [i, b] of rb) if (m[i]) bets.push(b) }
       else { const m1 = masks[c.idx[0]], m2 = masks[c.idx[1]]; for (const [i, b] of rb) if (m1[i] && m2[i]) bets.push(b) }
       const f = makeFound(`${r.name} · ${c.name}`, bets, cut, valueCheck)
-      if (f) found.push(f)
+      if (f) { found.push(f); where.set(f.rule, [r, c]) }
     }
   }
   judge(found, tested)
+  // staking plans for the best few that passed (their bets rebuilt, in date order)
+  for (const f of found.filter(x => x.passed).slice(0, 3)) {
+    const w = where.get(f.rule)
+    if (!w) continue
+    const [r, c] = w, bets: Bet[] = []
+    items.forEach((x, i) => { if (!c.idx.every(k => masks[k][i])) return; const b = r.make(x); if (b) bets.push(b) })
+    f.staking = stakingPlans(bets)
+  }
   return { found, tested }
 }
 
@@ -1597,13 +1645,13 @@ function footballInPlay(matches: Match[], cut: string): { lines: string[]; found
     const px = (m: Match, kk: number) => (sel === 'Over' ? m.over : m.under)[idx(kk)]
     const won = (m: Match) => sel === 'Over' ? m.overWon : !m.overWon
     const label = `${side === 'back' ? 'Back' : 'Lay'} ${sel} 2.5 at ${k} min with ${g} goal${g === 1 ? '' : 's'}`
-    rules.push({ name: `${label}, let it run`, make: m => { const p = px(m, k); if (!p || goalsBy(m, k) !== g || !settled(m, k)) return null; return mk(m.month, settle(side, side === 'back' ? tickDown(p) : tickUp(p), won(m))) } })
+    rules.push({ name: `${label}, let it run`, make: m => { const p = px(m, k); if (!p || goalsBy(m, k) !== g || !settled(m, k)) return null; return ({ ...mk(m.month, settle(side, side === 'back' ? tickDown(p) : tickUp(p), won(m))), risk: side === 'lay' ? tickUp(p) - 1 : 1 }) } })
     for (const h of [10, 20]) rules.push({ name: `${label}, close after ${h} min`, make: m => { const p = px(m, k); if (!p || goalsBy(m, k) !== g || !settled(m, k) || k + h > 150) return null; return mk(m.month, hedgeOrSettle(side, p, px(m, k + h), won(m))) } })
   }
   // after the first goal: back or lay the Over two minutes later
   for (const by of [20, 35, 60]) for (const side of ['back', 'lay'] as const) {
     const ok = (m: Match) => m.goals.length > 0 && m.goals[0] <= by && m.atGoal2.over
-    rules.push({ name: `${side === 'back' ? 'Back' : 'Lay'} Over 2.5 two minutes after a first goal by ${by} min, let it run`, make: m => ok(m) ? mk(m.month, settle(side, side === 'back' ? tickDown(m.atGoal2.over) : tickUp(m.atGoal2.over), m.overWon)) : null })
+    rules.push({ name: `${side === 'back' ? 'Back' : 'Lay'} Over 2.5 two minutes after a first goal by ${by} min, let it run`, make: m => ok(m) ? { ...mk(m.month, settle(side, side === 'back' ? tickDown(m.atGoal2.over) : tickUp(m.atGoal2.over), m.overWon)), risk: side === 'lay' ? tickUp(m.atGoal2.over) - 1 : 1 } : null })
     rules.push({ name: `${side === 'back' ? 'Back' : 'Lay'} Over 2.5 two minutes after a first goal by ${by} min, close 15 min later`, make: m => ok(m) ? mk(m.month, hedgeOrSettle(side, m.atGoal2.over, m.atGoal17.over, m.overWon)) : null })
   }
   // Match Odds after the first goal: the scorer is the side whose price fell. Back the scorer
@@ -1623,7 +1671,7 @@ function footballInPlay(matches: Match[], cut: string): { lines: string[]; found
     const g1 = m.goals[0]
     if (g1 && (!stop || g1 < stop)) return m.atGoal2.draw ? mk(m.month, hedge('lay', m.preDraw, m.atGoal2.draw)) : null
     if (stop) { const x = m.draw[idx(stop)]; return x ? mk(m.month, hedge('lay', m.preDraw, x)) : null }
-    return mk(m.month, settle('lay', tickUp(m.preDraw), m.drawWon))
+    return { ...mk(m.month, settle('lay', tickUp(m.preDraw), m.drawWon)), risk: tickUp(m.preDraw) - 1 }
   } })
 
   const filters: Filter<Match>[] = [{ name: 'all matches', group: 'all', test: () => true }]
@@ -1787,7 +1835,7 @@ function dixonColes(matches: FMatch[], cut: string): { lines: string[]; found: F
           if (!raw || !Number.isFinite(pmod)) return null
           const p = wgt * pmod + (1 - wgt) * x.pmk
           if (side === 'back') { const P = tickDown(raw); return p * (P - 1) * (1 - C) - (1 - p) >= thr ? { month: x.month, value: 0, actual: backActual(P, x.won) } : null }
-          const P = tickUp(raw); return (1 - p) * (1 - C) - p * (P - 1) >= thr ? { month: x.month, value: 0, actual: layActual(P, x.won) } : null
+          const P = tickUp(raw); return (1 - p) * (1 - C) - p * (P - 1) >= thr ? { month: x.month, value: 0, actual: layActual(P, x.won), risk: P - 1 } : null
         } })
     } })
   const F: Filter<DCItem>[] = [{ name: 'all', group: 'all', test: () => true }]
@@ -1839,9 +1887,9 @@ function tennisInPlay(sw: TSwing[], cut: string): { lines: string[]; found: Foun
     name: `${side === 'back' ? 'Back' : 'Lay'} the player whose chance just fell ${size * 100}+ points, ${h ? `close after ${h} min` : 'let it run'}`,
     make: x => {
       if (x.size !== size) return null
-      if (!h) return { month: x.month, value: 0, actual: side === 'back' ? backActual(tickDown(x.entry), x.won) : layActual(tickUp(x.entry), x.won) }
+      if (!h) return { month: x.month, value: 0, actual: side === 'back' ? backActual(tickDown(x.entry), x.won) : layActual(tickUp(x.entry), x.won), risk: side === 'lay' ? tickUp(x.entry) - 1 : 1 }
       const ex = x.exits[hi]
-      return ex ? { month: x.month, value: 0, actual: hedge(side, x.entry, ex) } : { month: x.month, value: 0, actual: side === 'back' ? backActual(tickDown(x.entry), x.won) : layActual(tickUp(x.entry), x.won) }
+      return ex ? { month: x.month, value: 0, actual: hedge(side, x.entry, ex) } : { month: x.month, value: 0, actual: side === 'back' ? backActual(tickDown(x.entry), x.won) : layActual(tickUp(x.entry), x.won), risk: side === 'lay' ? tickUp(x.entry) - 1 : 1 }
     } }))
   const F: Filter<TSwing>[] = [{ name: 'all matches', group: 'all', test: () => true },
     { name: 'the pre-match favourite fell', group: 'fav', test: x => x.dropFav }, { name: 'the underdog fell', group: 'fav', test: x => !x.dropFav },
@@ -2098,9 +2146,13 @@ function resultsBlock(what: string, found: Found[], tested: number, trading: boo
   if (show.length) L.push(table(['Rule', 'Bets', trading ? 'Return' : 'ROI', 'p (all)', 'Later: bets', trading ? 'Return' : 'ROI', 'p (later)', 'q', 'Months up', 'Passed'],
     show.map(f => [f.rule, f.all.n, pct(f.all.roi, 2), pfmt(f.pAll), f.test.n, pct(f.test.roi, 2), pfmt(f.pTest), fx(Math.min(1, f.q), 3), `${f.all.monthsUp}/${f.all.months}`, f.passed ? '✓' : '✗'])), '')
   else L.push('Nothing was profitable enough to list.', '')
+  for (const f of found.filter(x => x.staking).slice(0, 3)) {
+    L.push(`**Staking plans: ${f.rule}** (from a £1,000 bank, every bet in date order, at most £100 at risk on any bet; paper only)`, '')
+    L.push(table(['Plan', 'Bank at the end', 'Worst drawdown', 'Worst month', 'Months up'], f.staking!), '')
+  }
   return L
 }
 
 if (process.env.SCOUT_NO_MAIN !== '1') main().then(() => process.exit(0), e => { log.error('Scout stopped:', errText(e)); process.exit(1) })
 
-export { tennisSwings, tennisInPlay, favouriteTrading, rangeSection, rangeStats, RANGE_T, footballOptions, impliedRate, poisAtLeast, marketEvents, wholeMarketSection, newMarketObs }
+export { tennisSwings, tennisInPlay, favouriteTrading, rangeSection, rangeStats, RANGE_T, footballOptions, impliedRate, poisAtLeast, marketEvents, wholeMarketSection, newMarketObs, stakingPlans }
