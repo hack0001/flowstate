@@ -41,33 +41,9 @@ async function fail(res: Response, what: string): Promise<never> {
 
 const mins = (hhmm: string) => parseInt(hhmm.slice(0, 2), 10) * 60 + parseInt(hhmm.slice(3, 5), 10)
 
-/** Events between two YYYY-MM-DD dates (inclusive), excluding ones FlowState itself pushed. */
+/** Events between two YYYY-MM-DD dates (inclusive) on the primary calendar, excluding ones FlowState itself pushed. */
 export async function listEvents(from: string, to: string): Promise<GcalEvent[]> {
-  const qs = new URLSearchParams({
-    singleEvents: 'true', orderBy: 'startTime', maxResults: '250', timeZone: CAL_TZ,
-    timeMin: new Date(from + 'T00:00:00Z').toISOString(),
-    timeMax: new Date(new Date(to + 'T00:00:00Z').getTime() + 2 * 86400000).toISOString(),
-  })
-  const res = await gfetch('/events?' + qs.toString())
-  if (!res.ok) await fail(res, 'list')
-  const data = await res.json() as { items?: any[] }
-  const out: GcalEvent[] = []
-  for (const e of data.items ?? []) {
-    if (e.status === 'cancelled') continue
-    if (e.extendedProperties?.private?.flowstate === '1') continue
-    const title = e.summary ?? '(no title)'
-    if (e.start?.date) {
-      out.push({ id: e.id, title, date: e.start.date, startMin: null, endMin: null, allDay: true, link: e.htmlLink ?? null })
-    } else if (e.start?.dateTime) {
-      const sd: string = e.start.dateTime, ed: string = e.end?.dateTime ?? sd
-      const date = sd.slice(0, 10)
-      if (date < from || date > to) continue
-      const startMin = mins(sd.slice(11, 16))
-      const endMin = ed.slice(0, 10) !== date ? 24 * 60 : Math.max(startMin + 15, mins(ed.slice(11, 16)))
-      out.push({ id: e.id, title, date, startMin, endMin, allDay: false, link: e.htmlLink ?? null })
-    }
-  }
-  return out
+  return fetchEvents('primary', from, to, { skipFlowstate: true })
 }
 
 type PushTask = { id: string; title: string; due_date: string | null; start_time: string | null; duration_min: number | null; google_event_id: string | null }
@@ -129,23 +105,42 @@ export async function listCalendars(): Promise<CalendarInfo[]> {
 
 /** Read-only events from ANY calendar id (also works for Google's public holiday / birthday calendars). */
 export async function listCalendarEvents(calendarId: string, from: string, to: string): Promise<GcalEvent[]> {
-  const qs = new URLSearchParams({
+  return fetchEvents(calendarId, from, to, { splitIds: true })
+}
+
+const nextDay = (d: string) => new Date(new Date(d + 'T00:00:00Z').getTime() + 86400000).toISOString().slice(0, 10)
+
+// Shared reader. Follows Google's paging (a busy range is more than one page), puts a multi-day all-day
+// event on EVERY day it covers, keeps events that started the day before the range and run into it, and
+// skips cancelled / declined ones (Google's own calendar hides those too).
+async function fetchEvents(calendarId: string, from: string, to: string, opt: { skipFlowstate?: boolean; splitIds?: boolean }): Promise<GcalEvent[]> {
+  const base = {
     singleEvents: 'true', orderBy: 'startTime', maxResults: '250', timeZone: CAL_TZ,
-    timeMin: new Date(from + 'T00:00:00Z').toISOString(),
+    timeMin: new Date(new Date(from + 'T00:00:00Z').getTime() - 86400000).toISOString(),
     timeMax: new Date(new Date(to + 'T00:00:00Z').getTime() + 2 * 86400000).toISOString(),
-  })
-  const res = await gfetch('/calendars/' + encodeURIComponent(calendarId) + '/events?' + qs.toString(), {}, true, BASE)
-  if (!res.ok) await fail(res, 'read ' + calendarId)
-  const data = await res.json() as { items?: any[] }
+  }
+  const items: any[] = []
+  let pageToken = ''
+  for (let page = 0; page < 8; page++) {
+    const qs = new URLSearchParams(base)
+    if (pageToken) qs.set('pageToken', pageToken)
+    const res = await gfetch('/calendars/' + encodeURIComponent(calendarId) + '/events?' + qs.toString(), {}, true, BASE)
+    if (!res.ok) await fail(res, 'read ' + calendarId)
+    const data = await res.json() as { items?: any[]; nextPageToken?: string }
+    items.push(...(data.items ?? []))
+    if (!data.nextPageToken) break
+    pageToken = data.nextPageToken
+  }
   const out: GcalEvent[] = []
-  for (const e of data.items ?? []) {
+  for (const e of items) {
     if (e.status === 'cancelled') continue
+    if (opt.skipFlowstate && e.extendedProperties?.private?.flowstate === '1') continue
+    if ((e.attendees ?? []).some((a: any) => a.self && a.responseStatus === 'declined')) continue
     const title = e.summary ?? '(no title)'
     if (e.start?.date) {
-      // All-day events can span several days (end date is exclusive): one entry per day inside the range.
-      const end: string = e.end?.date ?? e.start.date
-      for (let d = e.start.date as string; d < end; d = new Date(new Date(d + 'T00:00:00Z').getTime() + 86400000).toISOString().slice(0, 10)) {
-        if (d >= from && d <= to) out.push({ id: e.id + '@' + d, title, date: d, startMin: null, endMin: null, allDay: true, link: e.htmlLink ?? null })
+      const end: string = e.end?.date ?? nextDay(e.start.date)
+      for (let d = e.start.date as string; d < end; d = nextDay(d)) {
+        if (d >= from && d <= to) out.push({ id: opt.splitIds ? e.id + '@' + d : e.id, title, date: d, startMin: null, endMin: null, allDay: true, link: e.htmlLink ?? null })
       }
     } else if (e.start?.dateTime) {
       const sd: string = e.start.dateTime, ed: string = e.end?.dateTime ?? sd
