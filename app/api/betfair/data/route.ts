@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/supabaseServer'
 import { readArchiveDay } from '@/lib/betfair/archiveFile'
 import { recorderStatus } from '@/lib/betfair/recorderStatus'
-import { ticksBetween } from '@/lib/betfair/ticks'
 
 // Recorded Betfair prices (the Data tab of /betfair).
 //   GET ?view=summary                                    -> counts and date range
@@ -71,8 +70,9 @@ export async function GET(req: NextRequest) {
         return { market_id: m.market_id, event: m.event, venue: m.venue ?? m.event, name: m.market_name, market_type: m.market_type, race_type: m.race_type, start_at: m.start_at, off_at: m.off_at,
           runners, status: m.status, winners: m.winners, matched: m.total_matched, snaps: count ?? 0, last_snap: data?.[0]?.at ?? null }
       }))
-      // Volatility meter (racing): how much the top six's prices moved in the last 10 minutes,
-      // in ticks per minute per horse, for races still to go off.
+      // Volatility meter (racing): the share of the market moving per minute over the last 10 minutes,
+      // for races still to go off. Each minute's change = half the total change in every runner's chance
+      // (1 ÷ price, renormalised), from the last snapshot in each minute: the scout's measure (section 13).
       const vol: Record<string, number> = {}
       const live = races.filter(r => !r.off_at && !r.status && new Date(r.start_at).getTime() - now < 80 * 60_000 && new Date(r.start_at).getTime() - now > -20 * 60_000).map(r => r.market_id)
       if (sport === 'racing' && live.length) {
@@ -86,17 +86,23 @@ export async function GET(req: NextRequest) {
         for (const r of rows) byMk.set(r.market_id, [...(byMk.get(r.market_id) ?? []), r])
         for (const [id, ss] of byMk) {
           if (ss.length < 2) continue
-          const first = ss[0], lastS = ss[ss.length - 1]
-          const mins = (Date.parse(lastS.at) - Date.parse(first.at)) / 60_000
-          if (mins < 2) continue
-          const top = [...lastS.runners].filter(r => r[1] ?? r[5]).sort((a, b) => (a[1] ?? a[5]!) - (b[1] ?? b[5]!)).slice(0, 6).map(r => r[0])
-          let moved = 0
-          for (let k = 1; k < ss.length; k++) for (const sel of top) {
-            const a = ss[k - 1].runners.find(r => r[0] === sel), b = ss[k].runners.find(r => r[0] === sel)
-            const pa = a?.[1] ?? a?.[5], pb = b?.[1] ?? b?.[5]
-            if (pa && pb) moved += Math.abs(ticksBetween(pa, pb))
+          // the last snapshot in each minute
+          const perMin = new Map<number, typeof ss[number]>()
+          for (const sn of ss) perMin.set(Math.floor(Date.parse(sn.at) / 60_000), sn)
+          const mins = [...perMin.keys()].sort((a, b) => a - b)
+          if (mins.length < 3) continue
+          const priceOf = (r: (typeof ss)[number]['runners'][number]) => r[1] ?? r[5]
+          let moved = 0, steps = 0
+          for (let k = 1; k < mins.length; k++) {
+            const a = perMin.get(mins[k - 1])!, b = perMin.get(mins[k])!
+            const pa = new Map(a.runners.filter(r => priceOf(r)).map(r => [r[0], 1 / priceOf(r)!])), pb = new Map(b.runners.filter(r => priceOf(r)).map(r => [r[0], 1 / priceOf(r)!]))
+            const ids = [...pa.keys()].filter(x => pb.has(x))
+            if (ids.length < 2) continue
+            const sa = ids.reduce((x, i) => x + pa.get(i)!, 0), sb = ids.reduce((x, i) => x + pb.get(i)!, 0)
+            moved += 0.5 * ids.reduce((x, i) => x + Math.abs(pa.get(i)! / sa - pb.get(i)! / sb), 0) / Math.max(1, mins[k] - mins[k - 1])
+            steps++
           }
-          vol[id] = Math.round(moved / top.length / mins * 100) / 100
+          if (steps) vol[id] = Math.round(moved / steps * 10000) / 100           // % of the market per minute
         }
       }
       return NextResponse.json({ races: races.map(r => ({ ...r, vol: vol[r.market_id] ?? null })), sport, window: { back, ahead }, now: new Date(now).toISOString() })

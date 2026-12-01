@@ -26,7 +26,7 @@ import { installGuard } from './guard'
 import { errText, log } from './log'
 import { HISTORY_BUCKET, expandHistory, historyPath, type HistDay, type HistIndex } from '../../lib/betfair/history'
 import { pickPath, OFF } from '../../lib/betfair/insights'
-import { ladderMid, tickDown, tickUp, ticksBetween } from '../../lib/betfair/ticks'
+import { ladderMid, priceAtIndex, tickDown, tickIndex, tickUp, ticksBetween } from '../../lib/betfair/ticks'
 import { footballBenter, overUnderBlend, racingBenter, selfTest, type Deps } from './benter'
 import { horseImplied, impliedSection, placeRacesOf, racingPricePath, winVsPlace, type PlaceRace } from './implied'
 
@@ -282,7 +282,9 @@ async function main() {
   const samples: Sample[] = []
   const favs: FavPath[] = []
   const placeRaces: PlaceRace[] = []
-  const rdayCount = await forEachDay(store, 'racing', d => { for (const r of racingRunners([d])) runners.push(r); collectSignals([d], signals, samples, favs); placeRaces.push(...placeRacesOf(d)) })
+  const rangePaths: RangePath[] = []
+  const mo = newMarketObs()
+  const rdayCount = await forEachDay(store, 'racing', d => { for (const r of racingRunners([d])) runners.push(r); collectSignals([d], signals, samples, favs, mo); placeRaces.push(...placeRacesOf(d)); rangePaths.push(...rangePathsOf(d, 'racing')) })
   horseImplied(runners)                 // each runner's chance from implied ratings (earlier SPs only)
   const rdays = { length: rdayCount }
   log.info(`Scout: ${rdayCount} racing days, ${runners.length} runners`)
@@ -360,6 +362,11 @@ async function main() {
   L.push(...volatilityRegimes(signals, cut))
   const fv = favouriteTrading(favs, cut)
   L.push(...fv.lines)
+  const rg = rangeSection(rangePaths, cut, 'racing')
+  L.push(...rg.lines)
+  const wm = wholeMarketSection(mo, cut)
+  L.push(...wm.lines)
+  rangePaths.length = 0                  // free the memory before football
   // 8. Benter: a form model combined with the market price (and a known-answer test of the method first)
   const deps: Deps = { backBet, layBet, pBets: (b, t) => pBets(b as Bet[], t), hedge }
   try { L.push('', ...selfTest(deps)); L.push(...racingBenter(runners, cut, ri(1200), ri(3600), deps)) } catch (e) { log.warn('Benter racing skipped:', errText(e)); L.push('', '### 8. Benter model', '', `Skipped: ${errText(e)}`) }
@@ -371,11 +378,14 @@ async function main() {
   const sels: Sel[] = []
   const matches: Match[] = []
   const fmatches: FMatch[] = []
-  const fdayCount = await forEachDay(store, 'football', d => { for (const x of footballSelections([d])) sels.push(x); for (const m of inPlayMatches(d)) matches.push(m); for (const m of footballMatches(d)) fmatches.push(m) })
+  const fRanges: RangePath[] = []
+  const fdayCount = await forEachDay(store, 'football', d => { for (const x of footballSelections([d])) sels.push(x); for (const m of inPlayMatches(d)) matches.push(m); for (const m of footballMatches(d)) fmatches.push(m); fRanges.push(...rangePathsOf(d, 'football')) })
   const fdays = { length: fdayCount }
   let footballFound: Found[] = []
   let inPlayFound: Found[] = []
   let dcFound: Found[] = []
+  let frFound: Found[] = []
+  let foFound: Found[] = []
   let tennisFound: Found[] = []
   log.info(`Scout: ${fdays.length} football days, ${sels.length} selections`)
   if (sels.length) {
@@ -414,10 +424,13 @@ async function main() {
     const ip = footballInPlay(matches, fcut)
     L.push(...ip.lines)
     inPlayFound = ip.found
+    try { const fo = footballOptions(matches, fcut); L.push(...fo.lines); foFound = fo.found } catch (e) { log.warn('Football options skipped:', errText(e)) }
     const dc = dixonColes(fmatches, fcut)
     L.push(...dc.lines)
     dcFound = dc.found
     try { L.push(...footballBenter(fmatches, fcut, deps)) } catch (e) { log.warn('Benter football skipped:', errText(e)); L.push('', '### Benter model for football', '', `Skipped: ${errText(e)}`) }
+    try { const fr = rangeSection(fRanges, fcut, 'football'); L.push(...fr.lines); frFound = fr.found } catch (e) { log.warn('Football ranges skipped:', errText(e)) }
+    fRanges.length = 0
     try { L.push(...impliedSection(fmatches, fcut, deps)) } catch (e) { log.warn('Implied section skipped:', errText(e)); L.push('', '## Football: markets against each other', '', `Skipped: ${errText(e)}`) }
     try { L.push(...overUnderBlend(fmatches, deps)) } catch (e) { log.warn('Over/Under blend skipped:', errText(e)); L.push('', '### Over 2.5: market plus the score model', '', `Skipped: ${errText(e)}`) }
   }
@@ -448,9 +461,13 @@ async function main() {
   for (const f of hh.found) if (f.passed) passedNow.set('racing form: ' + f.rule, f)
   for (const f of lab.found) if (f.passed) passedNow.set('racing short-term: ' + f.rule, f)
   for (const f of fv.found) if (f.passed) passedNow.set('racing favourite trading: ' + f.rule, f)
+  for (const f of rg.found) if (f.passed) passedNow.set('racing range trading: ' + f.rule, f)
+  for (const f of wm.found) if (f.passed) passedNow.set('racing whole market: ' + f.rule, f)
   for (const f of footballFound) if (f.passed) passedNow.set('football: ' + f.rule, f)
   for (const f of inPlayFound) if (f.passed) passedNow.set('football in-play: ' + f.rule, f)
   for (const f of dcFound) if (f.passed) passedNow.set('football model: ' + f.rule, f)
+  for (const f of frFound) if (f.passed) passedNow.set('football range trading: ' + f.rule, f)
+  for (const f of foFound) if (f.passed) passedNow.set('football gamma: ' + f.rule, f)
   for (const f of tennisFound) if (f.passed) passedNow.set('tennis: ' + f.rule, f)
   for (const k of Object.keys(ledger)) if (!passedNow.has(k)) ledger[k].runs.push({ date: today, passed: false, roi: NaN, n: 0 })
   for (const [k, f] of passedNow) { (ledger[k] ??= { first: today, runs: [] }).runs.push({ date: today, passed: true, roi: f.all.roi, n: f.all.n }) }
@@ -637,7 +654,7 @@ const sgn1 = (v: number, dp = 1) => (v < 0 ? '−' : v > 0 ? '+' : '') + Math.ab
 //           the money leaving one horse has to go somewhere
 // Prices: get in at the last traded price (back) or one tick above (lay), and get out one
 // tick worse, so every trade pays a spread. Per £1 hedged stake, after commission.
-type Ev = { month: string; rt: string; n: number; kind: 'steam' | 'drift' | 'favDrift' | 'favSteam'; ticks: number; entry: number; exits: (number | null)[]; vol: number }   // exits: one per HOLDS; vol: the race's recent movement
+type Ev = { month: string; rt: string; n: number; kind: 'steam' | 'drift' | 'favDrift' | 'favSteam'; ticks: number; entry: number; exits: (number | null)[]; vol: number; mv: number }   // exits: one per HOLDS; vol: ticks moved; mv: share of the market moving per minute
 const HOLDS = [2, 5, 10, 0]                    // minutes; 0 = at the off
 const holdName = (h: number) => h ? `close after ${h} min` : 'close at the off'
 
@@ -647,7 +664,7 @@ function hedge(side: 'back' | 'lay', entry: number, exit: number) {
 }
 
 // Adds one or more days' signals to groups (key: k|th|kind).
-function collectSignals(days: HistDay[], groups: Map<string, Ev[]>, samples?: Sample[], favs?: FavPath[]) {
+function collectSignals(days: HistDay[], groups: Map<string, Ev[]>, samples?: Sample[], favs?: FavPath[], mo?: MarketObs) {
   for (const d of days) {
     const { markets, snaps } = expandHistory(d, 'racing')
     for (const m of markets) {
@@ -677,8 +694,12 @@ function collectSignals(days: HistDay[], groups: Map<string, Ev[]>, samples?: Sa
         const v = cnt ? sum / cnt : 0
         volCache.set(t, v); return v
       }
+      // the same, in chances: share of the market moving per minute over the 10 minutes before t
+      const mvCache = new Map<number, number>()
+      const mvAt = (t: number) => { const c = mvCache.get(t); if (c !== undefined) return c; const xs: number[] = []; for (let j = t; j < t + 10; j++) { const s = shareMoved(byMin, j + 1, j); if (s !== null) xs.push(s) } const v = xs.length ? avg(xs) : 0; mvCache.set(t, v); return v }
       if (samples) addSamples(samples, byMin, atOff, month, rt, n, m.market_name, volAt)
       if (favs && m.winners?.length) addFavPaths(favs, byMin, month, rt, n, m.winners, volAt)
+      if (mo) marketEvents(mo, byMin, month, rt, n, volAt)
       for (const k of [2, 3, 5]) for (const th of [4, 8, 15]) {
         const seen = new Set<string>()
         for (let t = 60; t >= 4; t--) {
@@ -701,7 +722,7 @@ function collectSignals(days: HistDay[], groups: Map<string, Ev[]>, samples?: Sa
             if (!entry) return
             const held = ticksBetween(was, entry)
             if (kind === 'steam' ? held > -th : held < th) return
-            groups.get(key)!.push({ month, rt, n, kind, ticks: mv, entry, exits: exitsFor(id, t - 1), vol: volAt(t) })
+            groups.get(key)!.push({ month, rt, n, kind, ticks: mv, entry, exits: exitsFor(id, t - 1), vol: volAt(t), mv: mvAt(t) })
             // the favourite moved: what happens to the 2nd favourite?
             if (i === 0 && order[1]) {
               const k2 = kind === 'drift' ? 'favDrift' : 'favSteam'
@@ -713,7 +734,7 @@ function collectSignals(days: HistDay[], groups: Map<string, Ev[]>, samples?: Sa
                 const favHeld = favNext ? ticksBetween(was, favNext) : 0
                 if (kind === 'steam' ? favHeld > -th : favHeld < th) return
                 const e2 = byMin.get(t - 1)?.get(order[1][0])
-                if (e2) groups.get(key2)!.push({ month, rt, n, kind: k2, ticks: mv, entry: e2, exits: exitsFor(order[1][0], t - 1), vol: volAt(t) })
+                if (e2) groups.get(key2)!.push({ month, rt, n, kind: k2, ticks: mv, entry: e2, exits: exitsFor(order[1][0], t - 1), vol: volAt(t), mv: mvAt(t) })
               }
             }
           })
@@ -729,11 +750,11 @@ function collectSignals(days: HistDay[], groups: Map<string, Ev[]>, samples?: Sa
 // when volatility is high (overreactions to fade) or low (calm, where moves are information)?
 function volatilityRegimes(groups: Map<string, Ev[]>, cut: string): string[] {
   const L: string[] = ['', '### 6b. Volatility regimes: which trade works in which market', '',
-    'Each trade split by how much the race\'s prices had been moving in the 10 minutes before the signal (ticks per minute across the top six, the same measure as the live volatility meter). Quiet, normal and volatile are thirds of all signals. A trade worth running should either work in every regime, or clearly in one: then you only run it when the meter says so. Later months only in the last column, as the honest check.', '']
+    'Each trade split by how much the race\'s market had been moving in the 10 minutes before the signal: the share of the market changing per minute, in chances (the same measure as the live volatility meter; see section 13). Quiet, normal and volatile are thirds of all signals. A trade worth running should either work in every regime, or clearly in one: then you only run it when the meter says so. Later months only in the last column, as the honest check.', '']
   const all = [...groups.values()].flat()
   if (all.length < 1000) { L.push('Not enough signals yet.'); return L }
-  const vols = all.map(e => e.vol).sort((a, b) => a - b), v1 = vols[Math.floor(vols.length / 3)], v2 = vols[Math.floor(vols.length * 2 / 3)]
-  const regimes: [string, (e: Ev) => boolean][] = [[`Quiet (under ${v1.toFixed(1)})`, e => e.vol < v1], ['Normal', e => e.vol >= v1 && e.vol < v2], [`Volatile (${v2.toFixed(1)}+)`, e => e.vol >= v2]]
+  const vols = all.map(e => e.mv).sort((a, b) => a - b), v1 = vols[Math.floor(vols.length / 3)], v2 = vols[Math.floor(vols.length * 2 / 3)]
+  const regimes: [string, (e: Ev) => boolean][] = [[`Quiet (under ${(v1 * 100).toFixed(1)}%)`, e => e.mv < v1], ['Normal', e => e.mv >= v1 && e.mv < v2], [`Volatile (${(v2 * 100).toFixed(1)}%+)`, e => e.mv >= v2]]
   const trades: [string, string, 'back' | 'lay', number[]][] = [
     ['3|15|drift', 'Fade a drifter (back it) after 15+ ticks in 3 min', 'back', [5, 10]],
     ['3|8|drift', 'Fade a drifter (back it) after 8+ ticks in 3 min', 'back', [5, 10]],
@@ -809,6 +830,59 @@ function priceDiscovery(groups: Map<string, Ev[]>, cut: string): { lines: string
   return { lines: L, found }
 }
 
+// ------------------------------------------------------------------ offering prices instead of taking them
+// You don't take the price on offer: you offer a price one tick better and wait to be matched. That
+// earns the spread instead of paying it, but an offer only fills if the price comes to you (some
+// trades never happen) and tends to fill when the price is moving against you. Two fill rules:
+//   'touch'    you offered a new, better price, so you're first in the queue: filled as soon as
+//              anything trades at your price (used for the rule searches)
+//   'through'  you joined a queue already there: filled only once the price trades a tick through
+//              your level (the cautious check, shown for the top rule)
+// within MAKER_WAIT minutes. Stop losses are taken at once; other exits are offered, and if not
+// filled in time you take the price to get out.
+// Paths are ladder positions: k[t] = ticks, t minutes before the off (−1 = no price).
+const MAKER_WAIT = 3
+type FillStats = { tried: number; filled: number; exits: number; exitsFilled: number }
+type FillMode = 'touch' | 'through'
+let FILL: FillMode = 'touch'
+function makerIn(k: ArrayLike<number>, side: 'back' | 'lay', t0: number, st?: FillStats): { j: number; e: number } | null {
+  const thr = FILL === 'touch' ? 0 : 1
+  if (st) st.tried++
+  if (k[t0] < 0) return null
+  const e = side === 'back' ? k[t0] + 1 : k[t0] - 1                   // back one tick bigger, lay one tick shorter
+  for (let j = t0 - 1; j >= Math.max(0, t0 - MAKER_WAIT); j--) {
+    if (k[j] < 0) continue
+    if (side === 'back' ? k[j] >= e + thr : k[j] <= e - thr) { if (st) st.filled++; return { j, e } }
+  }
+  return null
+}
+function makerOut(k: ArrayLike<number>, side: 'back' | 'lay', jx: number, stop: boolean, st?: FillStats): number {
+  const take = (j: number) => side === 'back' ? k[j] + 1 : k[j] - 1   // closing a back means laying: taking costs a tick
+  if (stop || jx <= 0) return take(Math.max(0, jx))                   // stops, and the off itself, can't wait
+  if (st) st.exits++
+  const x = side === 'back' ? k[jx] - 1 : k[jx] + 1, thr = FILL === 'touch' ? 0 : 1
+  for (let j = jx - 1; j >= Math.max(0, jx - MAKER_WAIT); j--) if (k[j] >= 0 && (side === 'back' ? k[j] <= x - thr : k[j] >= x + thr)) { if (st) st.exitsFilled++; return x }
+  return take(Math.max(0, jx - MAKER_WAIT))
+}
+const tradeRet = (side: 'back' | 'lay', eTick: number, xTick: number) => {
+  const pe = priceAtIndex(Math.max(0, Math.min(349, eTick))), px = priceAtIndex(Math.max(0, Math.min(349, xTick)))
+  const g = side === 'back' ? pe / px - 1 : 1 - pe / px
+  return g > 0 ? g * (1 - C) : g
+}
+// The top offering rule under both fill rules: if it only pays when you're first in the queue, how
+// you place orders decides whether it's worth running.
+function fillCompare(run: (mode: FillMode) => { st: FillStats; rs: number[] }): string[] {
+  const rows: (string | number)[][] = []
+  for (const [mode, nm] of [['touch', 'First in the queue (you offered a new, better price)'], ['through', 'Back of the queue (the price must trade through your level)']] as const) {
+    const was = FILL; FILL = mode
+    const { st, rs } = run(mode)
+    FILL = was
+    rows.push([nm, `${st.tried ? Math.round(st.filled / st.tried * 100) : 0}%`, `${st.exits ? Math.round(st.exitsFilled / st.exits * 100) : 0}%`, rs.length.toLocaleString('en-GB'), rs.length ? pct(avg(rs), 2) : '–', rs.length > 2 ? pfmt(pOf(tStat(rs))) : '–'])
+  }
+  return ['For the top offering rule, how much depends on where your order sits in the queue (all months):', '', table(['Queue position', 'Offers to get in filled', 'Exit offers filled', 'Trades', 'Return', 'p'], rows), '']
+}
+const fillLine = (st: FillStats) => `${st.tried ? Math.round(st.filled / st.tried * 100) : 0}% of offers to get in filled; ${st.exits ? Math.round(st.exitsFilled / st.exits * 100) : 0}% of exit offers filled (the rest took the price to get out)`
+
 // ------------------------------------------------------------------ trading the favourite: volatility, stops, option ideas
 // A clear favourite (under 2.0) at 30, 20 or 10 minutes before the off, and its last traded price
 // every minute from 10 minutes before that to the off. Option ideas carried across:
@@ -844,10 +918,21 @@ type FavRule = { T: number; stop: ['none', 0] | ['ticks', number] | ['vol', numb
 // drifts to the stop, shortens to the take-profit, or (late) drifts this many ticks in one minute in
 // the last 3 minutes (money coming in against it; a stand-in until there's volume data). Otherwise
 // hedge at the off, or let the back bet run to the result.
-function runFav(f: FavPath, r: FavRule): number | null {
+function runFav(f: FavPath, r: FavRule, maker = false, st?: FillStats): number | null {
   if (f.T !== r.T) return null
   const entry = f.px[r.T]
   const S = r.stop[0] === 'ticks' ? r.stop[1] : r.stop[0] === 'vol' ? Math.max(2, Math.ceil(r.stop[1] * Math.max(0.3, f.sd) * Math.sqrt(r.T))) : Infinity
+  if (maker) {
+    const k = Array.from(f.px, v => v ? Math.round(tickIndex(v)) : -1)
+    const fill = makerIn(k, 'back', r.T, st)
+    if (!fill) return null
+    for (let t = fill.j - 1; t >= 1; t--) {
+      const mv = k[t] - fill.e, late = !!r.late && t <= 3 && k[t] - k[t + 1] >= r.late
+      if (mv >= S || late) return tradeRet('back', fill.e, makerOut(k, 'back', t, true, st))
+      if (r.tp && mv <= -r.tp) return tradeRet('back', fill.e, makerOut(k, 'back', t, false, st))
+    }
+    return r.final === 'off' ? tradeRet('back', fill.e, makerOut(k, 'back', 0, true, st)) : f.won ? (priceAtIndex(fill.e) - 1) * (1 - C) : -1
+  }
   for (let t = r.T - 1; t >= 1; t--) {
     const p = f.px[t], mv = ticksBetween(entry, p)
     if (mv >= S || (r.tp && mv <= -r.tp) || (r.late && t <= 3 && ticksBetween(f.px[t + 1], p) >= r.late)) return hedge('back', entry, p)
@@ -903,12 +988,14 @@ function favouriteTrading(favs: FavPath[], cut: string): { lines: string[]; foun
   L.push(table(['Option maths says', 'Cases', 'Predicted', 'Actually hit'], rowsC), '')
 
   // D. the rules: back the favourite with stops, targets and a late-drift exit
-  const rules: { name: string; make: (f: FavPath) => Bet | null }[] = []
+  const rules: { name: string; make: (f: FavPath) => Bet | null }[] = [], makerRules: { name: string; make: (f: FavPath) => Bet | null }[] = [], params = new Map<string, FavRule>()
   const stops: FavRule['stop'][] = [['none', 0], ['ticks', 3], ['ticks', 6], ['ticks', 10], ['vol', 1], ['vol', 1.5], ['vol', 2]]
   for (const T of FAV_T) for (const stop of stops) for (const tp of [0, 3, 6]) for (const late of [0, 1, 2]) for (const final of ['off', 'run'] as const) {
     const r: FavRule = { T, stop, tp, late, final }
     const parts = [`Back the favourite under 2.0 at ${T} min`, stop[0] === 'ticks' ? `stop ${stop[1]} ticks` : stop[0] === 'vol' ? `stop ${stop[1]}× its volatility` : 'no stop', tp ? `take profit ${tp} ticks` : '', late ? `out if it drifts ${late}+ ticks in a minute near the off` : '', final === 'off' ? 'else hedge at the off' : 'else let it run']
     rules.push({ name: parts.filter(Boolean).join(', '), make: f => { const v = runFav(f, r); return v === null ? null : { month: f.month, value: 0, actual: v } } })
+    makerRules.push({ name: parts.filter(Boolean).join(', '), make: f => { const v = runFav(f, r, true); return v === null ? null : { month: f.month, value: 0, actual: v } } })
+    params.set(parts.filter(Boolean).join(', '), r)
   }
   const F: Filter<FavPath>[] = [{ name: 'all', group: 'all', test: () => true }]
   F.push({ name: 'priced under 1.5', group: 'band', test: f => f.px[f.T] < 1.5 }, { name: 'priced 1.5 to 2.0', group: 'band', test: f => f.px[f.T] >= 1.5 })
@@ -919,8 +1006,369 @@ function favouriteTrading(favs: FavPath[], cut: string): { lines: string[]; foun
   const res = search(favs, rules, F, cut, false)
   L.push('', '**Rules: back the favourite with a stop loss.** Every combination of entry time, stop (fixed ticks or sized to the price\'s own volatility, the option way), take profit, a late-drift exit, and hedging at the off or letting it run; with price, volatility, recent trend, race type and field-size filters.', '')
   L.push(...resultsBlock('favourite trades (entry time, stop loss, take profit, late-drift exit, hedge or let it run; with filters)', res.found, res.tested, true))
+  const resM = search(favs, makerRules, F, cut, false)
+  L.push('', '**The same rules, offering prices instead of taking them** (back offered one tick bigger than the last trade, exits offered one tick better, first in the queue at that price; filled if something trades there within 3 minutes; stops and unfilled exits take the price):', '')
+  L.push(...resultsBlock('favourite trades, offering prices', resM.found, resM.tested, true))
+  const top = resM.found[0] ? params.get(resM.found[0].rule.split(' · ')[0]) : undefined
+  if (top) L.push(...fillCompare(fm => { const st: FillStats = { tried: 0, filled: 0, exits: 0, exitsFilled: 0 }; const rs = favs.map(f => runFav(f, top, true, st)).filter((v): v is number => v !== null); return { st, rs } }))
   L.push('The late-drift exit uses the price drifting as a stand-in for money coming in against the favourite. With the live key, the recorder sees the money matched on each horse, so this can become the real thing: get out when the money traded at the lay price outweighs the money at the back price.', '')
-  return { lines: L, found: res.found }
+  return { lines: L, found: [...res.found, ...resM.found.map(f => ({ ...f, rule: '[offering prices] ' + f.rule }))] }
+}
+
+// ------------------------------------------------------------------ the whole market: chances add up to 100%
+// Before the off the runners' chances (1 ÷ price) add up to about 100%, so no horse can shorten without
+// the others drifting between them. Four consequences tested here:
+//   market volatility   measured in chances, not ticks: the share of the market that moved in a minute
+//                       = half the total change in all runners' chances (5 points in, 5 points out = 5%)
+//   knock-on drifts     a horse that drifted because others were backed, not on its own news; it
+//                       becomes value, so the drift should stall and come back. Own-news drifts shouldn't.
+//   book pressure       when the chances add up to well over 100% (a horse steamed, the rest haven't
+//                       adjusted yet), the horses that haven't moved should drift next
+//   steam exhaustion    a steamer can't take the whole market: once rivals are value, does it stall?
+function chancesAt(byMin: Map<number, Map<number, number>>, t: number): Map<number, number> | null {
+  const m = byMin.get(t)
+  if (!m || m.size < 2) return null
+  let s = 0
+  for (const v of m.values()) s += 1 / v
+  return new Map([...m.entries()].map(([id, v]) => [id, (1 / v) / s]))
+}
+// share of the market that moved between two minutes (renormalised over runners priced at both)
+function shareMoved(byMin: Map<number, Map<number, number>>, t1: number, t2: number): number | null {
+  const a = byMin.get(t1), b = byMin.get(t2)
+  if (!a || !b) return null
+  const ids = [...a.keys()].filter(id => b.has(id))
+  if (ids.length < 2) return null
+  const sa = ids.reduce((x, id) => x + 1 / a.get(id)!, 0), sb = ids.reduce((x, id) => x + 1 / b.get(id)!, 0)
+  return 0.5 * ids.reduce((x, id) => x + Math.abs((1 / a.get(id)!) / sa - (1 / b.get(id)!) / sb), 0)
+}
+
+type DriftEv = { month: string; rt: string; n: number; size: number; win: number; cls: 'knock' | 'own' | 'mixed'; share: number; k: Int16Array; te: number }
+type SteamEv = { month: string; gain: number; pNow: number; k: Int16Array; te: number }
+type BookCell = { n: number; next: number; drift: number; short: number; lay: number[]; months: string[] }
+type MarketObs = { drifts: DriftEv[]; steams: SteamEv[]; book: Map<string, BookCell>; vol: { mvPast: number; mvNext: number; tkPast: number; tkNext: number; t: number }[]; mvByMin: number[][] }
+const newMarketObs = (): MarketObs => ({ drifts: [], steams: [], book: new Map(), vol: [], mvByMin: Array.from({ length: 61 }, () => []) })
+const BOOK_BANDS: [number, number, string][] = [[0, 0.99, 'under 99%'], [0.99, 1.01, '99% to 101%'], [1.01, 1.03, '101% to 103%'], [1.03, 9, '103% or more']]
+
+function marketEvents(out: MarketObs, byMin: Map<number, Map<number, number>>, month: string, rt: string, n: number, volAt: (t: number) => number) {
+  const atOff = byMin.get(0)
+  if (!atOff) return
+  const pathOf = (id: number) => { const k = new Int16Array(61).fill(-1); let last = -1; for (let t = 60; t >= 0; t--) { const v = byMin.get(t)?.get(id); if (v) last = Math.round(tickIndex(v)); k[t] = last } return k }
+  // market volatility, in chances: per-minute share moved, averaged over 10 minutes
+  const mvCache = new Map<number, number | null>()
+  const mvOver = (t: number) => {   // minutes t..t+9
+    if (mvCache.has(t)) return mvCache.get(t)!
+    const xs: number[] = []
+    for (let j = t; j < t + 10; j++) { const s = shareMoved(byMin, j + 1, j); if (s !== null) xs.push(s) }
+    const v = xs.length >= 6 ? avg(xs) : null
+    mvCache.set(t, v); return v
+  }
+  for (let t = 0; t < 60; t++) { const s = shareMoved(byMin, t + 1, t); if (s !== null) out.mvByMin[t].push(s) }
+  for (const t of [50, 40, 30, 20, 10]) { const a = mvOver(t), b = mvOver(t - 10); if (a !== null && b !== null) out.vol.push({ mvPast: a, mvNext: b, tkPast: volAt(t), tkNext: volAt(t - 10), t }) }
+
+  // knock-on against own-news drifts: top six at each minute, drifted size+ ticks over the window, still out a minute later
+  const seen = new Set<string>()
+  for (const win of [2, 3, 5]) for (let t = 60; t >= 6; t--) {
+    const now = byMin.get(t), before = byMin.get(t + win), next = byMin.get(t - 1)
+    if (!now || !before || !next) continue
+    const p0 = chancesAt(byMin, t + win), p1 = chancesAt(byMin, t)
+    if (!p0 || !p1) continue
+    for (const [id, px] of [...now.entries()].sort((a, b) => a[1] - b[1]).slice(0, 6)) {
+      const was = before.get(id), nx = next.get(id)
+      if (!was || !nx) continue
+      const mv = ticksBetween(was, px)
+      for (const size of [8, 15]) {
+        if (mv < size || ticksBetween(was, nx) < size) continue
+        const key = `${id}|${win}|${size}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        const dpi = (p1.get(id) ?? 0) - (p0.get(id) ?? 0)
+        if (dpi >= 0) continue
+        // what money going on to the others explains: their gains, shared out over everyone who didn't gain, in proportion
+        let gain = 0, nonGainers = 0
+        for (const [j, pj0] of p0) { const d = (p1.get(j) ?? pj0) - pj0; if (j !== id && d > 0) gain += d; else if (d <= 0) nonGainers += pj0 }
+        const expected = nonGainers > 0 ? -gain * (p0.get(id) ?? 0) / nonGainers : 0
+        const share = Math.max(0, Math.min(1.5, expected / dpi))
+        out.drifts.push({ month, rt, n, size, win, cls: share >= 0.6 ? 'knock' : share < 0.25 ? 'own' : 'mixed', share, k: pathOf(id), te: t - 1 })
+      }
+    }
+  }
+
+  // book pressure: every 5 minutes, the horses (top eight) that haven't moved in the last 2 minutes
+  for (let t = 40; t >= 5; t -= 5) {
+    const now = byMin.get(t), was = byMin.get(t + 2), nx = byMin.get(t - 2)
+    if (!now || !was || !nx) continue
+    let book = 0
+    for (const v of now.values()) book += 1 / v
+    const band = BOOK_BANDS.findIndex(([lo, hi]) => book >= lo && book < hi)
+    const steamed = [...now.entries()].some(([id, v]) => was.get(id) && ticksBetween(was.get(id)!, v) <= -3)
+    for (const [id, v] of [...now.entries()].sort((a, b) => a[1] - b[1]).slice(0, 8)) {
+      const w = was.get(id), x = nx.get(id)
+      if (!w || !x || ticksBetween(w, v) !== 0) continue
+      const key = `${band}|${steamed ? 1 : 0}`
+      const c = out.book.get(key) ?? { n: 0, next: 0, drift: 0, short: 0, lay: [], months: [] }
+      const nxt = ticksBetween(v, x)
+      c.n++; c.next += nxt; if (nxt > 0) c.drift++; if (nxt < 0) c.short++
+      const r = hedge('lay', v, x)
+      c.lay.push(r); c.months.push(month)
+      out.book.set(key, c)
+    }
+  }
+
+  // steam exhaustion: a horse that gained 5+ points of chance in 5 minutes (first time in the race)
+  const steamSeen = new Set<number>()
+  for (let t = 55; t >= 6; t--) {
+    const p0 = chancesAt(byMin, t + 5), p1 = chancesAt(byMin, t)
+    if (!p0 || !p1 || !byMin.get(t - 1)) continue
+    for (const [id, pNow] of p1) {
+      if (steamSeen.has(id)) continue
+      const gain = pNow - (p0.get(id) ?? pNow)
+      if (gain < 0.05) continue
+      steamSeen.add(id)
+      out.steams.push({ month, gain, pNow, k: pathOf(id), te: t - 1 })
+    }
+  }
+}
+
+function wholeMarketSection(mo: MarketObs, cut: string): { lines: string[]; found: Found[] } {
+  const L: string[] = ['', '### 13. The whole market: chances add up to 100%', '',
+    'Before the off the runners\' chances add up to about 100%, so a horse can\'t shorten without the others drifting between them, and no horse can take the whole market: as rivals drift they become value. Four tests of what that means for volatility and trading. Last traded prices; in at the price, out one tick worse, after commission, per £1.', '']
+  // A. market volatility in chances
+  if (mo.vol.length >= 1000) {
+    const corr = (xs: number[], ys: number[]) => { const mx = avg(xs), my = avg(ys); let a = 0, b = 0, c = 0; for (let i = 0; i < xs.length; i++) { a += (xs[i] - mx) * (ys[i] - my); b += (xs[i] - mx) ** 2; c += (ys[i] - my) ** 2 } return b && c ? a / Math.sqrt(b * c) : 0 }
+    const mvs = mo.vol.map(v => v.mvPast).sort((a, b) => a - b), q1 = mvs[Math.floor(mvs.length / 3)], q2 = mvs[Math.floor(mvs.length * 2 / 3)]
+    const buckets: [number, number, string][] = [[45, 60, '60 to 45 min'], [30, 45, '45 to 30 min'], [15, 30, '30 to 15 min'], [5, 15, '15 to 5 min'], [0, 5, 'last 5 min']]
+    L.push('**Market volatility measured in chances.** The share of the market that moved each minute: half the total change in every runner\'s chance (one horse gaining 5 points while the rest lose 5 between them is 5%). Unlike ticks, it doesn\'t exaggerate long shots or shrink favourites.', '')
+    L.push(table(['Time before the off', 'Share of the market moving per minute (average)'], buckets.map(([lo, hi, nm]) => { const xs: number[] = []; for (let t = lo; t < hi; t++) xs.push(...mo.mvByMin[t]); return [nm, xs.length ? `${(avg(xs) * 100).toFixed(2)}%` : '–'] })), '')
+    L.push(`Quiet, normal and volatile races (thirds, over 10 minutes): under ${(q1 * 100).toFixed(2)}% a minute, ${(q1 * 100).toFixed(2)}% to ${(q2 * 100).toFixed(2)}%, and ${(q2 * 100).toFixed(2)}% or more. These are the live meter's thresholds. **Which measure forecasts the next 10 minutes better?** Correlation between the last 10 minutes and the next 10: chances ${corr(mo.vol.map(v => v.mvPast), mo.vol.map(v => v.mvNext)).toFixed(2)}, ticks ${corr(mo.vol.map(v => v.tkPast), mo.vol.map(v => v.tkNext)).toFixed(2)} (higher means volatility is more predictable when measured that way).`, '')
+  }
+  // B. knock-on against own-news drifts
+  const d = mo.drifts
+  const tradeOf = (e: { k: Int16Array; te: number }, hold: number, maker: boolean): number | null => {
+    if (!maker) { const x = e.k[Math.max(0, e.te - hold)]; return e.k[e.te] >= 0 && x >= 0 ? hedge('back', priceAtIndex(e.k[e.te]), priceAtIndex(x)) : null }
+    const fill = makerIn(e.k, 'back', e.te)
+    return fill ? tradeRet('back', fill.e, makerOut(e.k, 'back', Math.max(0, fill.j - hold), false)) : null
+  }
+  let found: Found[] = []
+  if (d.length >= 500) {
+    const clsName = { knock: 'Knock-on (others were backed)', mixed: 'Mixed', own: 'Own news (nothing else steamed)' } as const
+    const rows: (string | number)[][] = []
+    for (const cls of ['knock', 'mixed', 'own'] as const) for (const size of [8, 15]) {
+      const xs = d.filter(e => e.cls === cls && e.size === size && e.win === 3)
+      if (xs.length < 30) continue
+      const tk = xs.map(e => tradeOf(e, 10, false)).filter((v): v is number => v !== null), mk = xs.map(e => tradeOf(e, 10, true)).filter((v): v is number => v !== null)
+      const later = xs.filter(e => e.month >= cut).map(e => tradeOf(e, 10, false)).filter((v): v is number => v !== null)
+      rows.push([`${clsName[cls]}, ${size}+ ticks in 3 min`, xs.length.toLocaleString('en-GB'), `${Math.round(avg(xs.map(e => Math.min(1, e.share))) * 100)}%`, tk.length ? `${pct(avg(tk), 2)} (t ${tStat(tk).toFixed(1)})` : '–', later.length > 20 ? pct(avg(later), 2) : '–', mk.length ? `${pct(avg(mk), 2)} (${Math.round(mk.length / xs.length * 100)}% filled)` : '–'])
+    }
+    L.push('', '**Knock-on drifts against own-news drifts.** For each drift, how much of the horse\'s lost chance is explained by money going on to the others (their gains, shared out over everyone who didn\'t gain, in proportion). Knock-on: 60%+ explained; own news: under 25%. Then back it a minute later and close after 10 minutes. If the 100% idea is right, knock-on drifts should come back and own-news drifts shouldn\'t.', '')
+    L.push(table(['Drift', 'Cases', 'Explained by others (average)', 'Taking prices: return', 'Later months', 'Offering prices: return'], rows), '')
+    const rules: { name: string; make: (e: DriftEv) => Bet | null }[] = []
+    for (const cls of ['knock', 'mixed', 'own'] as const) for (const size of [8, 15]) for (const win of [2, 3, 5]) for (const hold of [5, 10]) for (const maker of [false, true])
+      rules.push({ name: `Fade a ${cls === 'knock' ? 'knock-on' : cls === 'own' ? 'own-news' : 'mixed'} drifter (back it) after ${size}+ ticks in ${win} min, close after ${hold} min${maker ? ', offering prices' : ''}`,
+        make: e => { if (e.cls !== cls || e.size !== size || e.win !== win) return null; const v = tradeOf(e, hold, maker); return v === null ? null : { month: e.month, value: 0, actual: v } } })
+    const F: Filter<DriftEv>[] = [{ name: 'all races', group: 'all', test: () => true }]
+    for (const [lo, hi] of [[2, 7], [8, 11], [12, 99]]) F.push({ name: `${lo}${hi === 99 ? '+' : ` to ${hi}`} runners`, group: 'field', test: e => e.n >= lo && e.n <= hi })
+    for (const rt of Array.from(new Set(d.map(e => e.rt)))) if (d.filter(e => e.rt === rt).length > 300) F.push({ name: rt, group: 'rtype', test: e => e.rt === rt })
+    const res = search(d, rules, F, cut, false)
+    L.push(...resultsBlock('drift fades split by knock-on or own news (size, speed, hold, taking or offering prices; with filters)', res.found, res.tested, true))
+    found = res.found
+  }
+  // C. book pressure
+  if (mo.book.size) {
+    const rows: (string | number)[][] = []
+    for (let b = 0; b < BOOK_BANDS.length; b++) for (const st of [0, 1]) {
+      const c = mo.book.get(`${b}|${st}`)
+      if (!c || c.n < 100) continue
+      rows.push([`${BOOK_BANDS[b][2]}${st ? ', a horse just steamed' : ''}`, c.n.toLocaleString('en-GB'), (c.next / c.n).toFixed(2), `${Math.round(c.drift / c.n * 100)}% / ${Math.round(c.short / c.n * 100)}%`, `${pct(avg(c.lay), 2)} (t ${tStat(c.lay).toFixed(1)})`, (() => { const lt = c.lay.filter((_, i) => c.months[i] >= cut); return lt.length > 50 ? pct(avg(lt), 2) : '–' })()])
+    }
+    L.push('', '**Book pressure.** Every 5 minutes, add up the chances (1 ÷ last traded price) of every runner. Over 100% means the prices haven\'t caught up with a move. For the horses (top eight) that haven\'t moved in the last 2 minutes, what happens in the next 2? If they drift when the book is over 100%, laying them is a short-term trade. (Long shots that rarely trade make this total noisy, so treat small differences with care.)', '')
+    L.push(table(['Book total', 'Unmoved horses', 'Average next move (ticks, + = drift)', 'Drifted / shortened', 'Lay it, close 2 min later', 'Later months'], rows), '')
+  }
+  // D. steam exhaustion
+  if (mo.steams.length >= 300) {
+    const rows: (string | number)[][] = []
+    for (const [lo, hi, nm] of [[0.05, 0.1, '5 to 10 points'], [0.1, 0.15, '10 to 15 points'], [0.15, 1, '15+ points']] as const) for (const [plo, phi, pnm] of [[0, 0.3, 'now under 30%'], [0.3, 1, 'now 30%+']] as const) {
+      const xs = mo.steams.filter(e => e.gain >= lo && e.gain < hi && e.pNow >= plo && e.pNow < phi)
+      if (xs.length < 50) continue
+      const nxt = xs.map(e => e.k[Math.max(0, e.te - 10)] - e.k[e.te]).filter((_, i) => xs[i].k[xs[i].te] >= 0)
+      const fade = xs.map(e => { const x = e.k[Math.max(0, e.te - 10)]; return e.k[e.te] >= 0 && x >= 0 ? hedge('lay', priceAtIndex(e.k[e.te]), priceAtIndex(x)) : null }).filter((v): v is number => v !== null)
+      const follow = xs.map(e => { const x = e.k[Math.max(0, e.te - 10)]; return e.k[e.te] >= 0 && x >= 0 ? hedge('back', priceAtIndex(e.k[e.te]), priceAtIndex(x)) : null }).filter((v): v is number => v !== null)
+      rows.push([`Gained ${nm} in 5 min, ${pnm}`, xs.length.toLocaleString('en-GB'), avg(nxt).toFixed(2), `${Math.round(nxt.filter(v => v > 0).length / Math.max(1, nxt.length) * 100)}%`, `${pct(avg(follow), 2)} (t ${tStat(follow).toFixed(1)})`, `${pct(avg(fade), 2)} (t ${tStat(fade).toFixed(1)})`])
+    }
+    L.push('', '**Steam exhaustion.** A horse that gained a big share of the market in 5 minutes: over the next 10, does it keep shortening, stall, or come back? Split by how much it gained and how big its chance is now (a horse already at 30%+ has less room, because the rest of the field is becoming value).', '')
+    L.push(table(['Steamer', 'Cases', 'Average move next 10 min (ticks, minus = kept shortening)', 'Came back', 'Follow it (back, close 10 min later)', 'Fade it (lay, close 10 min later)'], rows), '')
+  }
+  return { lines: L, found }
+}
+
+// ------------------------------------------------------------------ trading ranges in stable markets (selling gamma)
+// The profitable traders' approach: find a market whose price is going sideways inside a range,
+// then back at the top of the range and lay at the bottom, getting out at the middle. In options
+// terms that's selling gamma: you earn while the range holds and lose when it breaks.
+//
+// "Stable" is measured over the 10 minutes before each check, in ticks:
+//   width        top of the range minus the bottom (needs 3+ to beat the spread)
+//   drift        where it ended minus where it started (a stable market goes nowhere)
+//   reversion    the variance ratio: how big 2-minute moves are against two 1-minute moves. Below 1
+//                the price keeps turning back (range-bound); above 1 it keeps going (trending).
+//   tested       whether it touched both the top and the bottom at least twice
+// Prices are minute by minute, stored as ladder positions (ticks), from 60 minutes before the off.
+type RangePath = { month: string; sport: 'racing' | 'football'; grp: string; n: number; k: Int16Array; w: Float32Array }   // k[t] = ladder position t minutes before the off
+const RANGE_T = [50, 45, 40, 35, 30, 25, 20, 15, 10]       // the checks; each looks back 10 minutes
+const RW = 6                                               // numbers stored per check: width, drift, ratio, top touches, bottom touches, lo
+
+function rangeStats(k: Int16Array, t: number): [number, number, number, number, number, number] | null {
+  let hi = -1e9, lo = 1e9
+  for (let j = t; j <= t + 10; j++) { if (k[j] < 0) return null; hi = Math.max(hi, k[j]); lo = Math.min(lo, k[j]) }
+  const d1: number[] = [], d2: number[] = []
+  for (let j = t; j < t + 10; j++) d1.push(k[j] - k[j + 1])
+  for (let j = t; j < t + 9; j++) d2.push(k[j] - k[j + 2])
+  const v = (xs: number[]) => { const m = avg(xs); return xs.reduce((a, x) => a + (x - m) ** 2, 0) / Math.max(1, xs.length - 1) }
+  const v1 = v(d1), vr = v1 > 0 ? v(d2) / (2 * v1) : 1
+  let top = 0, bot = 0
+  for (let j = t; j <= t + 10; j++) { if (k[j] === hi) top++; if (k[j] === lo) bot++ }
+  return [hi - lo, k[t] - k[t + 10], vr, top, bot, lo]
+}
+
+function rangePathsOf(d: HistDay, sport: 'racing' | 'football'): RangePath[] {
+  const { markets, snaps } = expandHistory(d, sport)
+  const out: RangePath[] = []
+  for (const m of markets) {
+    if (sport === 'racing' ? m.market_type !== 'WIN' : m.market_type !== 'MATCH_ODDS') continue
+    const offS = m.off_at ?? m.start_at
+    if (!offS) continue
+    const off = Date.parse(offS)
+    const byMin = new Map<number, Map<number, number>>()
+    for (const sn of snaps.get(m.market_id) ?? []) {
+      if (sn.inplay) continue
+      const mins = Math.round((off - Date.parse(sn.at)) / 60_000)
+      if (mins < 0 || mins > 60) continue
+      byMin.set(mins, new Map(sn.runners.filter(r => r[5]).map(r => [r[0], r[5] as number])))
+    }
+    const at30 = byMin.get(30) ?? byMin.get(31) ?? byMin.get(29)
+    if (!at30 || byMin.size < 40) continue
+    const ids = [...at30.entries()].sort((a, b) => a[1] - b[1]).slice(0, sport === 'racing' ? 6 : 3).map(([id]) => id)
+    const grp = sport === 'racing' ? (m.race_type ?? 'Unknown') : (m.country ?? '?')
+    for (const id of ids) {
+      const k = new Int16Array(61).fill(-1)
+      let last = -1, seen = 0
+      for (let t = 60; t >= 0; t--) { const px = byMin.get(t)?.get(id); if (px) { last = Math.round(tickIndex(px)); seen++ } k[t] = last }
+      if (seen < 40 || k[0] < 0) continue
+      const w = new Float32Array(RANGE_T.length * RW).fill(NaN)
+      RANGE_T.forEach((t, i) => { const s = rangeStats(k, t); if (s) s.forEach((v, j) => { w[i * RW + j] = v }) })
+      out.push({ month: m.start_at.slice(0, 7), sport, grp, n: at30.size, k, w })
+    }
+  }
+  return out
+}
+
+type RangeRule = { wLo: number; wHi: number; flat: boolean; revert: boolean; tested: boolean; side: 'top' | 'bottom'; hold: number; early: boolean }
+// Is this check a stable range by the rule's definition?
+const isStable = (p: RangePath, i: number, r: Pick<RangeRule, 'wLo' | 'wHi' | 'flat' | 'revert' | 'tested'>) => {
+  const o = i * RW, width = p.w[o]
+  if (Number.isNaN(width) || width < r.wLo || width > r.wHi) return false
+  if (r.flat && Math.abs(p.w[o + 1]) > width * 0.25) return false
+  if (r.revert && p.w[o + 2] >= 0.8) return false
+  if (r.tested && (p.w[o + 3] < 2 || p.w[o + 4] < 2)) return false
+  return true
+}
+// One trade per runner per rule: the first check that qualifies. Get in a minute later if the price
+// is still inside the range at that edge; out at the middle, on a break of 2 ticks, or after the hold.
+function runRange(p: RangePath, r: RangeRule, maker = false, st?: FillStats): number | null {
+  for (let i = 0; i < RANGE_T.length; i++) {
+    const t = RANGE_T[i]
+    if (r.early ? t < 30 : t >= 30) continue
+    if (!isStable(p, i, r)) continue
+    const o = i * RW, width = p.w[o], lo = p.w[o + 5], hi = lo + width, mid = lo + width / 2
+    const kt = p.k[t]
+    if (maker) {
+      // How a range trader works: orders rest at the edge in advance (a back offer waiting at the top,
+      // or a lay offer at the bottom) while the price is inside the range, and fill when it comes to
+      // them; the exit offer then waits at the middle. A break of 2 ticks is taken at once; if the
+      // exit hasn't filled by the end of the hold, take the price.
+      if (kt <= lo || kt >= hi) continue                               // already at an edge: nothing resting yet
+      const side = r.side === 'top' ? 'back' : 'lay', e = r.side === 'top' ? hi : lo, thr = FILL === 'touch' ? 0 : 1
+      if (st) st.tried++
+      let jf = -1
+      for (let j = t - 1; j >= Math.max(1, t - 5); j--) if (r.side === 'top' ? p.k[j] >= e + thr : p.k[j] <= e - thr) { jf = j; break }
+      if (jf < 0) return null
+      if (st) st.filled++
+      const m = Math.round(mid)
+      for (let j = jf - 1; j >= Math.max(0, jf - r.hold); j--) {
+        const kj = p.k[j]
+        if (r.side === 'top' ? kj >= hi + 2 : kj <= lo - 2) return tradeRet(side, e, r.side === 'top' ? kj + 1 : kj - 1)
+        if (r.side === 'top' ? kj <= m - thr : kj >= m + thr) { if (st) { st.exits++; st.exitsFilled++ } return tradeRet(side, e, m) }
+      }
+      if (st) st.exits++
+      const jl = Math.max(0, jf - r.hold)
+      return tradeRet(side, e, r.side === 'top' ? p.k[jl] + 1 : p.k[jl] - 1)
+    }
+    if (r.side === 'top' ? kt < hi - width * 0.2 : kt > lo + width * 0.2) continue
+    const ke = p.k[t - 1]
+    if (ke < lo || ke > hi) continue                                   // broke out before we could get in
+    let kx = p.k[Math.max(0, t - 1 - r.hold)]
+    for (let j = t - 2; j >= Math.max(0, t - 1 - r.hold); j--) {
+      const kj = p.k[j]
+      if (r.side === 'top' ? (kj <= mid || kj >= hi + 2) : (kj >= mid || kj <= lo - 2)) { kx = kj; break }
+    }
+    // top of the range = price high: back it (profit if it comes back down); bottom = price low: lay it
+    return r.side === 'top' ? hedge('back', priceAtIndex(ke), priceAtIndex(kx)) : hedge('lay', priceAtIndex(ke), priceAtIndex(kx))
+  }
+  return null
+}
+
+function rangeSection(paths: RangePath[], cut: string, sport: 'racing' | 'football'): { lines: string[]; found: Found[] } {
+  const title = sport === 'racing' ? '### 12. Trading ranges in stable markets (selling gamma)' : '### Trading ranges before kick-off (selling gamma)'
+  const L: string[] = ['', title, '']
+  if (paths.length < 2000) { L.push('Not enough minute-by-minute history yet.'); return { lines: L, found: [] } }
+  L.push(`${paths.length.toLocaleString('en-GB')} ${sport === 'racing' ? 'runners (the top six in each race)' : 'Match Odds selections'}, price every minute for the last hour before the off. Checked every 5 minutes; each check looks at the 10 minutes before it. Measures in ticks. Last traded prices: in at the price, out one tick worse, after commission, per £1.`, '')
+
+  // 1. does stability last? one check per runner at 30, 20 and 10 minutes
+  type Obs = { kind: string; stayed: boolean; absMove: number; revert: number | null }
+  const obs: Obs[] = []
+  for (const p of paths) for (const t of [30, 20, 10]) {
+    const i = RANGE_T.indexOf(t), o = i * RW, width = p.w[o]
+    if (Number.isNaN(width)) continue
+    const net = p.w[o + 1], vr = p.w[o + 2], lo = p.w[o + 5], hi = lo + width
+    const kind = width < 2 ? 'Flat (under 2 ticks: nothing to trade)' : isStable(p, i, { wLo: 2, wHi: 99, flat: true, revert: true, tested: false }) ? 'Stable: sideways and reverting' : Math.abs(net) >= width * 0.6 ? 'Trending: moved most of its range one way' : 'In between'
+    let stayed = true
+    for (let j = t - 1; j >= t - 10; j--) if (p.k[j] > hi + 1 || p.k[j] < lo - 1) { stayed = false; break }
+    const pos = width ? (p.k[t] - lo) / width : 0.5
+    // from an edge, did it come back towards the middle within 10 minutes?
+    const revert = width >= 2 && (pos >= 0.8 || pos <= 0.2) ? (pos >= 0.8 ? p.k[t - 10] < p.k[t] : p.k[t - 10] > p.k[t]) ? 1 : 0 : null
+    obs.push({ kind, stayed, absMove: Math.abs(p.k[t - 10] - p.k[t]), revert })
+  }
+  const kinds = ['Stable: sideways and reverting', 'In between', 'Trending: moved most of its range one way', 'Flat (under 2 ticks: nothing to trade)']
+  L.push('**How to tell a stable market, and whether it stays stable.** Each check sorted by how its price behaved over the previous 10 minutes; the columns show the next 10. If "stable" markets stay inside their range far more often than trending ones, stability is real and worth trading; if not, it\'s an illusion of the past 10 minutes.', '')
+  L.push(table(['Last 10 minutes looked', 'Checks', 'Stayed in its range (±1 tick) for the next 10 min', 'Average move next 10 min (ticks)', 'From an edge: came back towards the middle'],
+    kinds.map(k => { const xs = obs.filter(o => o.kind === k), rv = xs.filter(o => o.revert !== null); return [k, xs.length.toLocaleString('en-GB'), xs.length ? `${Math.round(xs.filter(o => o.stayed).length / xs.length * 100)}%` : '–', xs.length ? fx(avg(xs.map(o => o.absMove)), 1) : '–', rv.length >= 30 ? `${Math.round(avg(rv.map(o => o.revert!)) * 100)}%` : '–'] })), '')
+
+  // 2. the rule search
+  const rules: { name: string; make: (p: RangePath) => Bet | null }[] = [], makerRules: typeof rules = [], params = new Map<string, RangeRule>()
+  for (const [wLo, wHi] of [[3, 5], [4, 8], [8, 30]]) for (const flat of [false, true]) for (const revert of [false, true]) for (const tested of [false, true])
+    for (const side of ['top', 'bottom'] as const) for (const hold of [5, 10]) for (const early of [true, false]) {
+      const r: RangeRule = { wLo, wHi, flat, revert, tested, side, hold, early }
+      const stable = [`range ${wLo}${wHi >= 30 ? '+' : ` to ${wHi}`} ticks`, flat ? 'going nowhere' : '', revert ? 'reverting' : '', tested ? 'tested both sides' : ''].filter(Boolean).join(', ')
+      rules.push({ name: `${side === 'top' ? 'Back at the top' : 'Lay at the bottom'} of a stable range (${stable}), ${early ? '50 to 30' : '25 to 10'} min out, out at the middle, a 2-tick break or ${hold} min`,
+        make: p => { const v = runRange(p, r); return v === null ? null : { month: p.month, value: 0, actual: v } } })
+      const nm = rules[rules.length - 1].name
+      makerRules.push({ name: nm, make: p => { const v = runRange(p, r, true); return v === null ? null : { month: p.month, value: 0, actual: v } } })
+      params.set(nm, r)
+    }
+  const F: Filter<RangePath>[] = [{ name: 'all', group: 'all', test: () => true }]
+  const band = (p: RangePath) => priceAtIndex(p.k[30] >= 0 ? p.k[30] : p.k[0])
+  for (const [lo, hi, nm] of [[1, 2, 'priced under 2.0'], [2, 5, 'priced 2 to 5'], [5, 10, 'priced 5 to 10'], [10, 1001, 'priced 10+']] as const) F.push({ name: nm, group: 'band', test: p => band(p) >= lo && band(p) < hi })
+  for (const g of Array.from(new Set(paths.map(p => p.grp)))) if (paths.filter(p => p.grp === g).length > 1000) F.push({ name: g, group: 'grp', test: p => p.grp === g })
+  if (sport === 'racing') for (const [lo, hi] of [[2, 7], [8, 11], [12, 99]]) F.push({ name: `${lo}${hi === 99 ? '+' : ` to ${hi}`} runners`, group: 'field', test: p => p.n >= lo && p.n <= hi })
+  const res = search(paths, rules, F, cut, false)
+  L.push('', '**Rules: trade the range.** Every combination of how wide the range is, whether it must be going nowhere, reverting and tested on both sides, which edge, when, and how long to hold; with price, race type or country, and field-size filters.', '')
+  L.push(...resultsBlock('range trades (stable definition, edge, timing, hold; with filters)', res.found, res.tested, true))
+  const resM = search(paths, makerRules, F, cut, false)
+  L.push('', '**The same rules, the way a range trader places orders: resting offers at the edges.** While the price is inside a stable range, a back offer waits at the top of the range (or a lay offer at the bottom) for up to 5 minutes, first in the queue there; once filled, the exit offer waits at the middle. A break of 2 ticks is taken at once; if the exit hasn\'t filled by the end of the hold, take the price. You earn the spread instead of paying it.', '')
+  L.push(...resultsBlock('range trades, offering prices', resM.found, resM.tested, true))
+  const top = resM.found[0] ? params.get(resM.found[0].rule.split(' · ')[0]) : undefined
+  if (top) L.push(...fillCompare(() => { const st: FillStats = { tried: 0, filled: 0, exits: 0, exitsFilled: 0 }; const rs = paths.map(p => runRange(p, top, true, st)).filter((v): v is number => v !== null); return { st, rs } }))
+  L.push('Caution: on last traded prices a 1 or 2 tick "range" can just be trades landing alternately on the back and lay sides, which looks like reversion but can\'t be traded. That\'s why ranges start at 3 ticks, and why the recordings section checks the same trade on real back and lay prices.', '')
+  return { lines: L, found: [...res.found, ...resM.found.map(f => ({ ...f, rule: '[offering prices] ' + f.rule }))] }
 }
 
 // ------------------------------------------------------------------ football in play: Over/Under 2.5 and the draw
@@ -996,6 +1444,129 @@ function inPlayMatches(d: HistDay): Match[] {
     })
   }
   return out
+}
+
+// ------------------------------------------------------------------ football in play as options
+// An Over 2.5 bet in play is an option on goals. Its price implies how many goals the market
+// expects in the rest of the match: its "implied volatility". With g goals so far, Over needs
+// 3 − g more; if goals arrive at random (Poisson) at rate λ for the rest of the match, the chance is
+// P(at least 3 − g goals). Solving that for λ gives the market's implied goal rate, scaled to goals
+// per 90 minutes so it compares across the match.
+//   theta   with no goal, Over loses value every minute (time decay); Under gains it
+//   gamma   a goal jumps Over up and Under down
+//   buy gamma  = back Over: pay the time decay, win if goals come faster than the price implies
+//   sell gamma = back Under: collect the time decay, lose on goals
+// The edge, if any, is the gap between the goal rate the price implies and the rate that happens.
+const poisAtLeast = (need: number, lam: number) => { if (need <= 0) return 1; let term = Math.exp(-lam), cdf = term; for (let i = 1; i < need; i++) { term *= lam / i; cdf += term } return 1 - cdf }
+function impliedRate(need: number, p: number): number {
+  let lo = 1e-4, hi = 15
+  for (let it = 0; it < 50; it++) { const m = (lo + hi) / 2; if (poisAtLeast(need, m) < p) lo = m; else hi = m }
+  return (lo + hi) / 2
+}
+// the playing minute at a clock minute from kick-off (half-time is roughly clock 47 to 62; about 95 played in all)
+const playAt = (k: number) => Math.min(95, k <= 47 ? k : k < 62 ? 47 : k - 15)
+// Goals don't come evenly: the scout measures when they actually arrive (per playing minute, from
+// every match, smoothed over 5 minutes) and uses that shape, so "time left" means expected
+// goal-scoring time left, not clock time. weights average 1 per minute over the match.
+function goalShape(matches: Match[]): Float64Array {
+  const goals = new Float64Array(96), exposure = new Float64Array(96)
+  for (const m of matches) {
+    const gp = m.goals.map(playAt)
+    let n = 0
+    for (let p = 1; p <= 95 && n < 3; p++) { exposure[p]++; const here = gp.filter(x => x === p).length; goals[p] += here; n += here }
+  }
+  const w = new Float64Array(96)
+  for (let p = 1; p <= 95; p++) { let g = 0, e = 0; for (let q = Math.max(1, p - 2); q <= Math.min(95, p + 2); q++) { g += goals[q]; e += exposure[q] } w[p] = e ? g / e : 0 }
+  const meanW = w.slice(1).reduce((a, b) => a + b, 0) / 95 || 1
+  for (let p = 1; p <= 95; p++) w[p] = w[p] / meanW || 1
+  return w
+}
+
+function footballOptions(matches: Match[], cut: string): { lines: string[]; found: Found[] } {
+  const L: string[] = ['', '### Football in play as options: implied goal rate, time decay and gamma', '',
+    'An Over 2.5 bet in play is an option on goals. With g goals so far it needs 3 − g more; if goals arrive at random at rate λ, its fair chance is P(at least 3 − g goals). Solving that for λ from the market price gives the **implied goal rate**, the market\'s "implied volatility", shown per 90 minutes so it compares across the match. Backing Over is buying gamma (paying time decay, winning if goals come faster than implied); backing Under is selling gamma (collecting time decay, losing on goals). The edge, if there is one, is the gap between the goal rate the price implies and the rate that actually happens.', '']
+  const MK = [10, 20, 30, 40, 65, 75, 85, 95]
+  const shape = goalShape(matches)
+  const effLeft = (k: number) => { let s = 0; for (let p = playAt(k) + 1; p <= 95; p++) s += shape[p]; return Math.max(2, s) }   // goal-scoring minutes left
+  const firstHalf = shape.slice(1, 46).reduce((a, b) => a + b, 0) / 95
+  type Ob = { month: string; m: Match; k: number; g: number; pm: number; rate: number; rate0: number; o: number; u: number }
+  const obs: Ob[] = []
+  for (const m of matches) {
+    if (!m.preOver || m.preOver < 1.1) continue
+    const rate0 = impliedRate(3, Math.min(0.95, 1 / m.preOver)) * 90 / 95       // the kick-off price's goals per 90
+    for (const k of MK) {
+      const g = m.goals.filter(x => x <= k).length
+      if (g >= 3) continue
+      const lastGoal = m.goals.filter(x => x <= k).pop()
+      if (lastGoal !== undefined && lastGoal > k - 4) continue                 // stale prices around a goal
+      const o = m.over[k / 5], u = m.under[k / 5]
+      if (!o || !u) continue
+      const book = 1 / o + 1 / u
+      if (book < 0.92 || book > 1.10) continue
+      const pm = Math.min(0.98, Math.max(0.02, (1 / o) / book))
+      obs.push({ month: m.month, m, k, g, pm, rate: impliedRate(3 - g, pm) * 90 / effLeft(k), rate0, o, u })
+    }
+  }
+  if (obs.length < 5000) { L.push(`Not enough in-play prices yet (${obs.length}).`); return { lines: L, found: [] } }
+  L.push(`Goals don't arrive evenly: in this data ${Math.round(firstHalf * 100)}% of goal-scoring time is in the first half and ${100 - Math.round(firstHalf * 100)}% in the second (measured from the goals themselves). The option maths uses that shape, so "time left" means expected goal-scoring time left.`, '')
+
+  // 1. implied against realised: is the option priced right at each stage?
+  const rows: (string | number)[][] = []
+  for (const g of [0, 1, 2]) for (const k of MK) {
+    const xs = obs.filter(x => x.g === g && x.k === k)
+    if (xs.length < 300) continue
+    const act = avg(xs.map(x => x.m.overWon ? 1 : 0)), mk = avg(xs.map(x => x.pm))
+    const se = Math.sqrt(act * (1 - act) / xs.length), z = se ? (act - mk) / se : 0
+    rows.push([`${g} goal${g === 1 ? '' : 's'}, minute ${k}${k >= 62 ? ` (about ${k - 15} played)` : ''}`, xs.length.toLocaleString('en-GB'), fx(avg(xs.map(x => x.rate0)), 2), fx(avg(xs.map(x => x.rate)), 2), pct(mk).replace('+', ''), pct(act).replace('+', ''), `${act - mk >= 0 ? '+' : '−'}${Math.abs((act - mk) * 100).toFixed(1)} pts${Math.abs(z) >= 2 ? ` (z ${z.toFixed(1)})` : ''}`])
+  }
+  L.push('**Implied against what happened.** For each score and minute: the goal rate the kick-off price implied, the rate the price implies now (both per 90 minutes), the market\'s chance of Over, and how often Over actually won. A positive gap means goals came more than the price implied: Over (long gamma) was too cheap. Negative: Under (short gamma, collecting time decay) was the better side. A z of 2+ is unlikely to be luck.', '')
+  L.push(table(['Score and clock minute', 'Matches', 'Kick-off rate /90', 'Implied rate now /90', 'Market says Over', 'Over won', 'Gap'], rows), '')
+
+  // 2. time decay: over quiet 10-minute stretches, did the Over price decay as the option maths says?
+  const trows: (string | number)[][] = []
+  for (const g of [0, 1, 2]) {
+    const d: number[] = []
+    for (const x of obs) {
+      if (x.g !== g || x.k > 85) continue
+      const k2 = x.k + 10
+      if (x.m.goals.some(gg => gg > x.k && gg <= k2)) continue                // a goal came: not a quiet stretch
+      const o2 = x.m.over[k2 / 5], u2 = x.m.under[k2 / 5]
+      if (!o2 || !u2) continue
+      const p2 = (1 / o2) / (1 / o2 + 1 / u2)
+      const lam = x.rate * effLeft(k2) / 90                                    // same implied rate, 10 minutes less to play
+      const fair = Math.min(0.98, Math.max(0.02, poisAtLeast(3 - g, lam)))
+      d.push((Math.log(p2 / (1 - p2)) - Math.log(x.pm / (1 - x.pm))) - (Math.log(fair / (1 - fair)) - Math.log(x.pm / (1 - x.pm))))
+    }
+    if (d.length < 300) continue
+    const t = tStat(d)
+    trows.push([`${g} goal${g === 1 ? '' : 's'}`, d.length.toLocaleString('en-GB'), fx(avg(d), 3), t.toFixed(1), Math.abs(t) < 2 || Math.abs(avg(d)) < 0.02 ? 'as the maths says' : avg(d) < 0 ? 'faster: the market lowers its goal rate in quiet spells' : 'slower: the market keeps expecting goals'])
+  }
+  L.push('', '**Time decay in quiet spells.** Over 10 minutes with no goal, the Over price should fall exactly as the option maths says if the implied goal rate stays the same. The difference is in log-odds (0 = exactly as predicted; minus = it decayed faster; under 0.02 either way is too small to matter).', '')
+  L.push(table(['Score', 'Quiet 10-minute stretches', 'Actual minus predicted decay', 't', 'Decay is'], trows), '')
+
+  // 3. rules: buy or sell gamma depending on how the implied rate compares with the kick-off rate
+  const rules: { name: string; make: (x: Ob) => Bet | null }[] = []
+  const bands: [number, number, string][] = [[0, 0.8, 'implied rate under 0.8× kick-off'], [0.8, 1, '0.8 to 1.0× kick-off'], [1, 1.25, '1.0 to 1.25× kick-off'], [1.25, 99, 'over 1.25× kick-off']]
+  for (const k of MK) for (const g of [0, 1, 2]) for (const [lo, hi, bn] of bands) for (const side of ['over', 'under'] as const) for (const exit of [10, 20, 0]) {
+    if (exit && k + exit > 150) continue
+    rules.push({ name: `${side === 'over' ? 'Buy gamma: back Over' : 'Sell gamma: back Under'} at minute ${k} with ${g} goal${g === 1 ? '' : 's'}, ${bn}, ${exit ? `close after ${exit} min` : 'let it run'}`,
+      make: x => {
+        if (x.k !== k || x.g !== g) return null
+        const r = x.rate / x.rate0
+        if (r < lo || r >= hi) return null
+        const entry = side === 'over' ? x.o : x.u, won = side === 'over' ? x.m.overWon : !x.m.overWon
+        if (!exit) return { month: x.m.month, value: 0, actual: backActual(tickDown(entry), won) }
+        const ex = (side === 'over' ? x.m.over : x.m.under)[(k + exit) / 5]
+        return { month: x.m.month, value: 0, actual: ex ? hedge('back', entry, ex) : backActual(tickDown(entry), won) }
+      } })
+  }
+  const F: Filter<Ob>[] = [{ name: 'all matches', group: 'all', test: () => true }]
+  for (const c of Array.from(new Set(obs.map(x => x.m.country)))) if (obs.filter(x => x.m.country === c).length > 3000) F.push({ name: `country ${c}`, group: 'country', test: x => x.m.country === c })
+  for (const [lo, hi] of [[1, 1.7], [1.7, 2.1], [2.1, 2.6], [2.6, 99]]) F.push({ name: `Over priced ${lo} to ${hi === 99 ? 'any' : hi} at kick-off`, group: 'pre', test: x => !!x.m.preOver && x.m.preOver >= lo && x.m.preOver < hi })
+  const res = search(obs, rules, F, cut, false)
+  L.push('', '**Rules: buy or sell gamma.** At each score and minute, back Over (buy gamma) or back Under (sell gamma) depending on whether the market now implies a faster or slower goal rate than it did at kick-off; close after 10 or 20 minutes or let it run. Prices one tick worse, after commission; the same stale-price guard as above.', '')
+  L.push(...resultsBlock('gamma trades (minute, score, implied rate against kick-off, side, exit; with filters)', res.found, res.tested, true))
+  return { lines: L, found: res.found }
 }
 
 function footballInPlay(matches: Match[], cut: string): { lines: string[]; found: Found[] } {
@@ -1307,7 +1878,18 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
   // the drift-fade family that passed on history: move size × window × hold, plus small fields
   const FADE_VARIANTS: { size: number; win: number; hold: number; small: boolean }[] = []
   for (const size of [8, 15]) for (const win of [2, 3, 5]) for (const hold of [5, 10]) for (const small of [false, true]) FADE_VARIANTS.push({ size, win, hold, small })
-  const fadeV = FADE_VARIANTS.map(() => ({ real: [] as number[], ltp: [] as number[] }))
+  const fadeV = FADE_VARIANTS.map(() => ({ real: [] as number[], ltp: [] as number[], maker: [] as number[], tried: 0 }))
+  // offering prices on the real book: to back, offer at the current best lay price (joining the backers waiting there);
+  // it fills only if, within 3 minutes, someone is offering to lay at that price or bigger (the queue cleared).
+  // Exits are offered the same way; if they don't fill, take the price 3 minutes later.
+  const offerBack = (byM: Map<number, Map<number, Mid>>, id: number, t0: number) => { const at = byM.get(t0)?.get(id); if (!at?.lay) return null; for (let j = t0 - 1; j >= Math.max(0, t0 - 3); j--) { const v = byM.get(j)?.get(id); if (v?.back && v.back >= at.lay) return { j, price: at.lay } } return null }
+  const offerLay = (byM: Map<number, Map<number, Mid>>, id: number, t0: number) => { const at = byM.get(t0)?.get(id); if (!at?.back) return null; for (let j = t0 - 1; j >= Math.max(0, t0 - 3); j--) { const v = byM.get(j)?.get(id); if (v?.lay && v.lay <= at.back) return { j, price: at.back } } return null }
+  const exitLay = (byM: Map<number, Map<number, Mid>>, id: number, jx: number) => offerLay(byM, id, jx)?.price ?? byM.get(Math.max(0, jx - 3))?.get(id)?.lay ?? byM.get(jx)?.get(id)?.lay ?? null
+  const exitBack = (byM: Map<number, Map<number, Mid>>, id: number, jx: number) => offerBack(byM, id, jx)?.price ?? byM.get(Math.max(0, jx - 3))?.get(id)?.back ?? byM.get(jx)?.get(id)?.back ?? null
+  // range trades in stable markets: back at the top, lay at the bottom (stable judged on the midpoint)
+  // drift fades split by knock-on or own news (chances from the midpoint of every runner)
+  const driftCls = { knock: { taker: [] as number[], maker: [] as number[], n: 0 }, mixed: { taker: [] as number[], maker: [] as number[], n: 0 }, own: { taker: [] as number[], maker: [] as number[], n: 0 } }
+  const rangeR = { top: { real: [] as number[], ltp: [] as number[], maker: [] as number[], tried: 0 }, bottom: { real: [] as number[], ltp: [] as number[], maker: [] as number[], tried: 0 } }
   const fade: { month: string; ret: number }[] = [], support: { group: string; jockey: string; ret: number; won: boolean }[] = []
   for (const [day, ms] of byDay) {
     const snaps = new Map<string, RecSnap[]>()
@@ -1369,9 +1951,100 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
             const out = (byMin.get(t - 1 - v.hold) ?? atOff).get(id)
             if (nx.back && out?.lay) { const g = nx.back / out.lay - 1; fadeV[vi].real.push(g > 0 ? g * (1 - C) : g) }
             if (nx.ltp && out?.ltp) fadeV[vi].ltp.push(hedge('back', nx.ltp, out.ltp))
+            // offering instead: back at the best lay a minute after the signal, out by offering to lay after the hold
+            fadeV[vi].tried++
+            const fin = offerBack(byMin, id, t - 1)
+            if (fin) { const xp = exitLay(byMin, id, Math.max(0, fin.j - v.hold)); if (xp) { const g = fin.price / xp - 1; fadeV[vi].maker.push(g > 0 ? g * (1 - C) : g) } }
           }
         }
       })
+      // range trades: stable = 3 to 8 ticks wide on the midpoint, going nowhere, reverting; checks every 5 min.
+      // Real fills: back at the best back, out at the best lay (or lay at the best lay, out at the best back).
+      {
+        const at30 = byMin.get(30)
+        const ids = at30 ? [...at30.entries()].sort((a, b) => a[1].mid - b[1].mid).slice(0, 6).map(([id]) => id) : []
+        for (const id of ids) {
+          const k = new Int16Array(61).fill(-1)
+          let last = -1
+          for (let t = 60; t >= 0; t--) { const v = byMin.get(t)?.get(id); if (v?.mid) last = Math.round(tickIndex(v.mid)); k[t] = last }
+          for (const t of RANGE_T) {
+            const st = rangeStats(k, t)
+            if (!st) continue
+            const [width, net, vr, , , lo] = st, hi = lo + width, mid = lo + width / 2
+            if (width < 3 || width > 8 || Math.abs(net) > width * 0.25 || vr >= 0.8) continue
+            const side = k[t] >= hi - width * 0.2 ? 'top' : k[t] <= lo + width * 0.2 ? 'bottom' : null
+            if (!side || k[t - 1] < lo || k[t - 1] > hi) continue
+            const inAt = byMin.get(t - 1)?.get(id)
+            let xMin = Math.max(0, t - 11)
+            for (let j = t - 2; j >= Math.max(0, t - 11); j--) { const kj = k[j]; if (side === 'top' ? (kj <= mid || kj >= hi + 2) : (kj >= mid || kj <= lo - 2)) { xMin = j; break } }
+            const outAt = (byMin.get(xMin) ?? atOff).get(id)
+            if (!inAt || !outAt) continue
+            if (side === 'top' && inAt.back && outAt.lay) { const g = inAt.back / outAt.lay - 1; rangeR.top.real.push(g > 0 ? g * (1 - C) : g) }
+            if (side === 'bottom' && inAt.lay && outAt.back) { const g = 1 - inAt.lay / outAt.back; rangeR.bottom.real.push(g > 0 ? g * (1 - C) : g) }
+            if (inAt.ltp && outAt.ltp) rangeR[side].ltp.push(hedge(side === 'top' ? 'back' : 'lay', inAt.ltp, outAt.ltp))
+            break                                    // one trade per runner per race
+          }
+        }
+      }
+      // knock-on or own-news drifts, 8+ ticks in 3 minutes on the midpoint, still out a minute later; close after 10
+      {
+        const chance = (t: number) => { const m = byMin.get(t); if (!m || m.size < 3) return null; let s = 0; for (const v of m.values()) s += 1 / v.mid; return new Map([...m.entries()].map(([id, v]) => [id, (1 / v.mid) / s])) }
+        const usedD = new Set<number>()
+        for (let t = 60; t >= 12; t--) {
+          const now = byMin.get(t), before = byMin.get(t + 3), next = byMin.get(t - 1), p0 = chance(t + 3), p1 = chance(t)
+          if (!now || !before || !next || !p0 || !p1) continue
+          for (const [id, cur] of [...now.entries()].sort((a, b) => a[1].mid - b[1].mid).slice(0, 6)) {
+            const was = before.get(id), nx = next.get(id)
+            if (usedD.has(id) || !was || !nx || ticksBetween(was.mid, cur.mid) < 8 || ticksBetween(was.mid, nx.mid) < 8) continue
+            usedD.add(id)
+            const dpi = (p1.get(id) ?? 0) - (p0.get(id) ?? 0)
+            if (dpi >= 0) continue
+            let gain = 0, non = 0
+            for (const [j, pj0] of p0) { const dd = (p1.get(j) ?? pj0) - pj0; if (j !== id && dd > 0) gain += dd; else if (dd <= 0) non += pj0 }
+            const share = non > 0 ? Math.max(0, (-gain * (p0.get(id) ?? 0) / non) / dpi) : 0
+            const cls = share >= 0.6 ? 'knock' : share < 0.25 ? 'own' : 'mixed'
+            driftCls[cls].n++
+            const out = (byMin.get(t - 11) ?? atOff).get(id)
+            if (nx.back && out?.lay) { const g = nx.back / out.lay - 1; driftCls[cls].taker.push(g > 0 ? g * (1 - C) : g) }
+            const fin = offerBack(byMin, id, t - 1)
+            if (fin) { const xp = exitLay(byMin, id, Math.max(0, fin.j - 10)); if (xp) { const g = fin.price / xp - 1; driftCls[cls].maker.push(g > 0 ? g * (1 - C) : g) } }
+          }
+        }
+      }
+      // range trades the way a range trader places orders: while the midpoint is inside a stable range,
+      // a back offer rests at the top-of-range price (or a lay offer at the bottom) for up to 5 minutes,
+      // filled when something trades there (or the price on offer reaches it); the exit offer then rests
+      // at the middle. A break of 2 ticks takes the best price on offer at once; so does the end of the hold.
+      {
+        const at30 = byMin.get(30)
+        const ids = at30 ? [...at30.entries()].sort((a, b) => a[1].mid - b[1].mid).slice(0, 6).map(([id]) => id) : []
+        for (const id of ids) {
+          const k = new Int16Array(61).fill(-1)
+          let last = -1
+          for (let t = 60; t >= 0; t--) { const v = byMin.get(t)?.get(id); if (v?.mid) last = Math.round(tickIndex(v.mid)); k[t] = last }
+          for (const side of ['top', 'bottom'] as const) for (const t of RANGE_T) {
+            const st = rangeStats(k, t)
+            if (!st) continue
+            const [width, net, vr, , , lo] = st, hi = lo + width, m = Math.round(lo + width / 2)
+            if (width < 3 || width > 8 || Math.abs(net) > width * 0.25 || vr >= 0.8 || k[t] <= lo || k[t] >= hi) continue
+            rangeR[side].tried++
+            const pe = priceAtIndex(side === 'top' ? hi : lo), pm = priceAtIndex(m)
+            let jf = -1
+            for (let j = t - 1; j >= Math.max(1, t - 5); j--) { const v = byMin.get(j)?.get(id); if (v && (side === 'top' ? ((v.ltp ?? 0) >= pe || (v.back ?? 0) >= pe) : ((v.ltp && v.ltp <= pe) || (v.lay && v.lay <= pe)))) { jf = j; break } }
+            if (jf < 0) break
+            let xp: number | null = null
+            for (let j = jf - 1; j >= Math.max(0, jf - 10) && xp === null; j--) {
+              const v = byMin.get(j)?.get(id)
+              if (!v) continue
+              if (side === 'top' ? k[j] >= hi + 2 : k[j] <= lo - 2) xp = side === 'top' ? v.lay : v.back
+              else if (side === 'top' ? ((v.ltp && v.ltp <= pm) || (v.lay && v.lay <= pm)) : ((v.ltp ?? 0) >= pm || (v.back ?? 0) >= pm)) xp = pm
+            }
+            if (xp === null) { const v = (byMin.get(Math.max(0, jf - 10)) ?? atOff).get(id); xp = (side === 'top' ? v?.lay : v?.back) ?? null }
+            if (xp) { const g = side === 'top' ? pe / xp - 1 : 1 - pe / xp; rangeR[side].maker.push(g > 0 ? g * (1 - C) : g) }
+            break                                    // one resting order per runner per race
+          }
+        }
+      }
       // jockey plus market support: did the horse shorten or drift (midpoint) in the last 5 minutes? Back at SP.
       const five = byMin.get(5)
       if (five && m.bsp && m.winners) for (const r of m.runners ?? []) {
@@ -1389,10 +2062,14 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
   L.push('**Fade-drift on your recordings** (the scout\'s best history system, checked on prices you could really take):', '',
     fr.length ? `${fr.length} trades, return per £1 ${pct(avg(fr), 2)}, won ${Math.round(fr.filter(x => x > 0).length / fr.length * 100)}%, p ${pfmt(pOf(tStat(fr)))}.${fr.length < 100 ? ' Too few trades to judge yet.' : ''}` : 'No signals yet.', '')
   const vrows = FADE_VARIANTS.map((v, i) => ({ v, ...fadeV[i] })).filter(x => x.real.length >= 10)
-  L.push('**The whole drift-fade family on real prices** (back a horse that drifted this far this fast, still out a minute later; close after the hold). Real fills: in at the best back on offer, out at the best lay. Last traded: the same trades priced the way the history does. If a variant pays on last traded prices but not on real fills, the history result was the price bouncing between the back and lay sides, not a real edge.', '',
-    vrows.length ? table(['Variant', 'Trades', 'Real fills: return', 'p', 'Last traded: return', 'Gap'], vrows.map(x => [
+  L.push('**The whole drift-fade family on real prices** (back a horse that drifted this far this fast, still out a minute later; close after the hold). Taking prices: in at the best back on offer, out at the best lay. Offering prices (how you trade): offer to back at the best lay price and wait up to 3 minutes; it counts as filled only if layers then offer that price or bigger; exits are offered the same way, taking the price if not filled. "Filled" is the share of signals that got matched: the ones that didn\'t are often the best trades, which is the hidden cost of offering. Last traded: the same trades priced the way the history does. If a variant pays on last traded prices but not on real fills, the history result was the price bouncing between the back and lay sides, not a real edge.', '',
+    vrows.length ? table(['Variant', 'Trades', 'Taking prices: return', 'p', 'Offering prices: filled', 'Offering: return', 'p', 'Last traded: return'], vrows.map(x => [
       `${x.v.size}+ ticks in ${x.v.win} min, close after ${x.v.hold} min${x.v.small ? ', 2 to 7 runners' : ''}`, x.real.length, pct(avg(x.real), 2), x.real.length > 2 ? pfmt(pOf(tStat(x.real))) : '–',
-      x.ltp.length ? pct(avg(x.ltp), 2) : '–', x.ltp.length ? pct(avg(x.real) - avg(x.ltp), 2) : '–'])) : 'No signals yet.', '')
+      x.tried ? `${Math.round(x.maker.length / x.tried * 100)}%` : '–', x.maker.length ? pct(avg(x.maker), 2) : '–', x.maker.length > 2 ? pfmt(pOf(tStat(x.maker))) : '–', x.ltp.length ? pct(avg(x.ltp), 2) : '–'])) : 'No signals yet.', '')
+  L.push('**Range trades in stable markets on real prices** (stable: 3 to 8 ticks wide on the midpoint, going nowhere, reverting; out at the middle, a 2-tick break or 10 minutes). Taking prices: in at the best price on offer when the price is at an edge. Offering prices (how a range trader works): an order rests at the edge while the price is inside the range and fills when the price comes to it; the exit rests at the middle. "Filled" is the share of resting orders that got matched. The last column prices the taking version on last traded prices: if only that pays, the history result was the price bouncing between the back and lay sides.', '',
+    table(['Trade', 'Trades', 'Taking prices: return', 'p', 'Offering prices: filled', 'Offering: return', 'p', 'Last traded: return'], (['top', 'bottom'] as const).map(sd => { const x = rangeR[sd]; return [sd === 'top' ? 'Back at the top of the range' : 'Lay at the bottom of the range', x.real.length, x.real.length ? pct(avg(x.real), 2) : '–', x.real.length > 2 ? pfmt(pOf(tStat(x.real))) : '–', x.tried ? `${Math.round(x.maker.length / x.tried * 100)}%` : '–', x.maker.length ? pct(avg(x.maker), 2) : '–', x.maker.length > 2 ? pfmt(pOf(tStat(x.maker))) : '–', x.ltp.length ? pct(avg(x.ltp), 2) : '–'] })), '')
+  L.push('**Knock-on against own-news drifts on real prices** (8+ ticks in 3 minutes on the midpoint, still out a minute later; close after 10). Knock-on: 60%+ of the lost chance is explained by money going on to the others; own news: under 25%. The 100% idea says knock-on drifts should come back and own-news drifts shouldn\'t.', '',
+    table(['Drift', 'Signals', 'Taking prices: return', 'p', 'Offering prices: filled', 'Offering: return', 'p'], (['knock', 'mixed', 'own'] as const).map(c => { const x = driftCls[c]; return [c === 'knock' ? 'Knock-on (others were backed)' : c === 'own' ? 'Own news (nothing else steamed)' : 'Mixed', x.n, x.taker.length ? pct(avg(x.taker), 2) : '–', x.taker.length > 2 ? pfmt(pOf(tStat(x.taker))) : '–', x.n ? `${Math.round(x.maker.length / x.n * 100)}%` : '–', x.maker.length ? pct(avg(x.maker), 2) : '–', x.maker.length > 2 ? pfmt(pOf(tStat(x.maker))) : '–'] })), '')
   const groups = ['Shortened 5%+ in the last 5 min', 'Steady', 'Drifted 5%+ in the last 5 min']
   L.push('**Market support in the last 5 minutes** (back at Betfair SP):', '', table(['Group', 'Runners', 'Won', 'Return at SP', 'p'], groups.map(g => {
     const xs = support.filter(x => x.group === g).map(x => x.ret)
@@ -1426,4 +2103,4 @@ function resultsBlock(what: string, found: Found[], tested: number, trading: boo
 
 if (process.env.SCOUT_NO_MAIN !== '1') main().then(() => process.exit(0), e => { log.error('Scout stopped:', errText(e)); process.exit(1) })
 
-export { tennisSwings, tennisInPlay, favouriteTrading }
+export { tennisSwings, tennisInPlay, favouriteTrading, rangeSection, rangeStats, RANGE_T, footballOptions, impliedRate, poisAtLeast, marketEvents, wholeMarketSection, newMarketObs }

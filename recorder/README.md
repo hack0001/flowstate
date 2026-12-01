@@ -129,6 +129,14 @@ It also fits Bill Benter's model (`src/benter.ts`): a fundamental model of each 
 
 For football it also tests markets against each other (`src/implied.ts`, ideas from the Sportshacker blog): whether the Match Odds price, turned into a score grid, agrees with the Over/Under price; whether team ratings implied by recent closing prices predict where an early price will move by kick-off (a pre-match trade); and whether the market's view or the Dixon-Coles results model is right when they disagree.
 
+It also tests range trading in stable markets (selling gamma), for racing and football before the off: how to tell a stable market (range width, drift, how often the price turns back, whether it has tested both sides), whether stability lasts, and backing at the top of a range or laying at the bottom, with the same trade checked on your recordings' real back and lay prices.
+
+In-play football is treated as options: the Over/Under price gives the market's implied goal rate for the rest of the match (its implied volatility), checked against what actually happens at each score and minute, with the time-decay check and rules for buying gamma (backing Over) or selling it (backing Under). The goal-timing shape is measured from the data so the maths isn't fooled by goals coming faster late in matches.
+
+Trades are tested two ways: taking the price on offer, and offering prices and waiting to be matched (how FlowState's owner trades). Offering earns the spread instead of paying it, but an offer only fills if the price comes to it, and tends to fill when the price is moving against you. Range trades use resting orders at the edges of the range, the way a range trader works; the report compares being first in the queue at a price with joining the back of it, and the recordings check the same thing on real back and lay prices.
+
+Racing markets are also treated as a whole, since the runners' chances add up to about 100%: volatility is measured as the share of the market moving per minute (the live meter on the Data tab uses the same measure), drifts are split into knock-on drifts (others were backed) and own-news drifts, and the scout tests book pressure (when the chances add up to well over 100%, do the horses that haven't moved drift next?) and steam exhaustion.
+
 ## Day to day
 
 | To… | Run on the server |

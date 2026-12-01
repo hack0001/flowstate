@@ -43,8 +43,11 @@ type Detail = { market: { market_id: string; sport: Sport; venue: string | null;
   bsp: Record<string, number> | null }; snaps: Snap[] }
 
 // Volatility meter: ticks per minute per horse over the last 10 minutes (top six)
-const volLabel = (v?: number | null) => v == null ? '—' : `${v < 0.5 ? 'quiet' : v < 1.5 ? 'normal' : 'volatile'} ${v.toFixed(1)}`
-const volColour = (v?: number | null) => v == null ? '#4b5677' : v < 0.5 ? '#7784a6' : v < 1.5 ? '#dbe3f7' : '#f6b93b'
+// Share of the market moving per minute (%). Thresholds: starting guesses; the scout report (section 13)
+// prints the real thirds from the history, so set these to match.
+const VOL_QUIET = 0.8, VOL_BUSY = 2
+const volLabel = (v?: number | null) => v == null ? '—' : `${v < VOL_QUIET ? 'quiet' : v < VOL_BUSY ? 'normal' : 'volatile'} ${v.toFixed(1)}%`
+const volColour = (v?: number | null) => v == null ? '#4b5677' : v < VOL_QUIET ? '#7784a6' : v < VOL_BUSY ? '#dbe3f7' : '#f6b93b'
 
 function groupRows(sport: Sport, rows: Row[]): Group[] {
   if (sport !== 'football') return rows.map(r => ({ key: r.market_id, start_at: r.start_at, rows: [r],
@@ -234,7 +237,7 @@ export default function RecentMarkets() {
                 <thead><tr>
                   <th style={th}>{sport === 'golf' ? 'Starts' : 'Time'}</th><th style={th}>{sport === 'racing' ? 'Race' : sport === 'golf' ? 'Tournament' : 'Match'}</th>
                   <th style={th}>{sport === 'football' ? 'Markets' : sport === 'racing' ? 'Runners' : 'Selections'}</th>
-                  <th style={{ ...th, textAlign: 'right' }}>Snapshots</th><th style={th}>Last saved</th><th style={{ ...th, textAlign: 'right' }}>Matched</th>{sport === 'racing' && <th style={th} title="How much the top six's prices moved in the last 10 minutes (ticks per minute per horse)">Moving</th>}<th style={th}>Status</th>
+                  <th style={{ ...th, textAlign: 'right' }}>Snapshots</th><th style={th}>Last saved</th><th style={{ ...th, textAlign: 'right' }}>Matched</th>{sport === 'racing' && <th style={th} title="Share of the market moving per minute over the last 10 minutes: half the total change in every runner's chance (one horse gaining 5 points while the rest lose 5 is 5%)">Moving</th>}<th style={th}>Status</th>
                 </tr></thead>
                 <tbody>{groups.map(g => {
                   const s = status(sport, g, now)
