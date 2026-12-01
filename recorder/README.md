@@ -170,3 +170,5 @@ A day of GB/IE racing is a few MB in the database; a busy Saturday of football, 
 - The recorder runs as a dedicated user with no shell, and systemd locks it down: read-only system, no home directories, its own temp space, and writes only to `/var/lib/flowstate-recorder`.
 - The server accepts no incoming connections apart from SSH. Ubuntu security updates install automatically.
 - Betfair access is limited in code to the two read-only operations.
+
+**Recordings only (default).** The scout now uses only the recorder's real back and lay prices. The Betfair history files hold last traded prices only, which bounce across the spread and made trades look profitable that weren't. The recordings section adds volatility and option checks on real prices: how much prices really move compared with the last trade, whether volatility can be forecast, the barrier formula, how often moves are jumps, whether jumps carry on (buying volatility) and whether stable markets stay stable (selling volatility). To run the old history sections too: `SCOUT_HISTORY=1 bash study.sh`.

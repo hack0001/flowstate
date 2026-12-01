@@ -115,22 +115,38 @@ function furlongs(name?: string | null) {
 }
 
 // Reads each day's file in turn and hands it to fn, so only a few days are in memory at once.
+// Why a sport loaded no data (shown in the report instead of the section silently vanishing).
+const loadIssues: Record<string, string[]> = {}
 async function forEachDay(store: ReturnType<ReturnType<typeof createClient>['storage']['from']>, sport: 'racing' | 'football' | 'tennis' | 'golf', fn: (d: HistDay) => void): Promise<number> {
-  const { data: idxFile } = await store.download(`${sport}/index.json`)
-  if (!idxFile) return 0
+  const issues: string[] = (loadIssues[sport] = [])
+  const get = async (path: string) => {
+    let last = ''
+    for (let a = 0; a < 3; a++) {
+      const { data, error } = await store.download(path)
+      if (data) return data
+      last = error ? errText(error) : 'no data'
+      await new Promise(r => setTimeout(r, 1000 * (a + 1)))
+    }
+    issues.push(`${path}: ${last}`)
+    return null
+  }
+  const idxFile = await get(`${sport}/index.json`)
+  if (!idxFile) { log.warn(`Scout: ${sport} index could not be loaded:`, issues.join('; ')); return 0 }
   const idx = JSON.parse(await idxFile.text()) as HistIndex
   const q = Object.keys(idx.days).sort()
+  const total = q.length
   let n = 0
   const worker = async () => {
     for (let d = q.shift(); d; d = q.shift()) {
-      const { data } = await store.download(historyPath(sport, d))
+      const data = await get(historyPath(sport, d))
       if (!data) continue
       let day: HistDay
-      try { day = JSON.parse(zlib.gunzipSync(Buffer.from(await data.arrayBuffer())).toString('utf8')) as HistDay } catch { continue }
+      try { day = JSON.parse(zlib.gunzipSync(Buffer.from(await data.arrayBuffer())).toString('utf8')) as HistDay } catch (e) { issues.push(`${d}: unreadable (${errText(e)})`); continue }
       fn(day); n++
     }
   }
   await Promise.all([worker(), worker(), worker(), worker()])
+  if (issues.length) log.warn(`Scout: ${sport}: ${issues.length} of ${total} days not loaded, e.g.`, issues.slice(0, 3).join('; '))
   return n
 }
 
@@ -323,6 +339,22 @@ async function main() {
   L.push(`Systems must reach p below ${ALPHA} (the chance of results this good from a rule with no real edge), keep working on months they weren't found on, and survive a check for luck across everything tried.`, '')
   L.push(`Commission ${C * 100}% on winnings. "Value" = what each bet is worth if the efficient price (Betfair SP for racing, the last price before kick-off for football) is the true chance. "Actual" = the real result. "Cautious" assumes you got one tick worse than the last traded price (the free history has no back/lay prices).`, '')
 
+  // Betfair's history files only have last traded prices, which bounce across the spread. By default the scout
+  // now uses only the recorder's real back and lay prices; SCOUT_HISTORY=1 brings the history sections back.
+  if (process.env.SCOUT_HISTORY !== '1') {
+    L.push('**Recordings only.** The Betfair history files (last traded prices only) are switched off; everything below uses your own recordings of real back and lay prices. To bring the history sections back, run with SCOUT_HISTORY=1.', '')
+    try { L.push(...await recordingsStudy(db)) } catch (e) { log.warn('Recordings study skipped:', errText(e)); L.push('', '## Your own recordings', '', `Skipped: ${errText(e)}`) }
+    L.push('', '_Paper research only. Past results don\'t guarantee future ones; stake small and keep testing on new data before trusting any system._')
+    const report = L.join('\n')
+    console.log('\n' + report + '\n')
+    for (const path of [`${REPORT_DIR}/latest.md`, `${REPORT_DIR}/scout-${today}.md`]) {
+      const { error } = await store.upload(path, Buffer.from(report), { contentType: 'text/markdown', upsert: true, cacheControl: '60' })
+      if (error) log.warn(`Couldn't save ${path}: ${error.message}`)
+    }
+    log.info('Scout: report saved (recordings only). Open FlowState → Betfair → Insights to read it.')
+    return
+  }
+
   // ================================================================ racing
   log.info('Scout: loading racing history')
   const runners: Runner[] = []
@@ -422,6 +454,7 @@ async function main() {
   try { L.push(...winVsPlace(placeRaces, cut, deps)) } catch (e) { log.warn('Win against Place skipped:', errText(e)); L.push('', '### 11. Win against Place', '', `Skipped: ${errText(e)}`) }
 
   // ================================================================ football
+  const skippedSections = new Set<string>()   // sports that didn't run: their ledger rules aren't marked as failed
   log.info('Scout: loading football history')
   const sels: Sel[] = []
   const matches: Match[] = []
@@ -481,6 +514,9 @@ async function main() {
     fRanges.length = 0
     try { L.push(...impliedSection(fmatches, fcut, deps)) } catch (e) { log.warn('Implied section skipped:', errText(e)); L.push('', '## Football: markets against each other', '', `Skipped: ${errText(e)}`) }
     try { L.push(...overUnderBlend(fmatches, deps)) } catch (e) { log.warn('Over/Under blend skipped:', errText(e)); L.push('', '### Over 2.5: market plus the score model', '', `Skipped: ${errText(e)}`) }
+  } else {
+    skippedSections.add('football')
+    L.push('', '## Football', '', `Not run: ${fdays.length} days loaded, ${sels.length} selections.${loadIssues.football?.length ? ' Load problems: ' + loadIssues.football.slice(0, 3).join('; ') : ''} Football rules in the ledger are shown as "not tested this run", not as failures.`, '')
   }
 
   // ================================================================ your own recordings (real back and lay prices)
@@ -498,7 +534,7 @@ async function main() {
     const tr = tennisInPlay(swings, tcut)
     L.push(...tr.lines)
     tennisFound = tr.found
-  }
+  } else skippedSections.add('tennis')
 
   // ================================================================ ledger: systems that passed, re-checked every run
   const { data: ledgerFile } = await store.download(`${REPORT_DIR}/ledger.json`)
@@ -517,10 +553,11 @@ async function main() {
   for (const f of frFound) if (f.passed) passedNow.set('football range trading: ' + f.rule, f)
   for (const f of foFound) if (f.passed) passedNow.set('football gamma: ' + f.rule, f)
   for (const f of tennisFound) if (f.passed) passedNow.set('tennis: ' + f.rule, f)
-  for (const k of Object.keys(ledger)) if (!passedNow.has(k)) ledger[k].runs.push({ date: today, passed: false, roi: NaN, n: 0 })
+  const notRun = (k: string) => [...skippedSections].some(sp => k.startsWith(sp + ':') || k.startsWith(sp + ' '))
+  for (const k of Object.keys(ledger)) if (!passedNow.has(k) && !notRun(k)) ledger[k].runs.push({ date: today, passed: false, roi: NaN, n: 0 })
   for (const [k, f] of passedNow) { (ledger[k] ??= { first: today, runs: [] }).runs.push({ date: today, passed: true, roi: f.all.roi, n: f.all.n }) }
   L.push('', '## Ledger: systems that have passed, re-checked each run', '')
-  const lrows = Object.entries(ledger).map(([k, v]) => [k, v.first, `${v.runs.filter(r => r.passed).length}/${v.runs.length}`, v.runs[v.runs.length - 1].passed ? 'passing' : 'failed this run'])
+  const lrows = Object.entries(ledger).map(([k, v]) => [k, v.first, `${v.runs.filter(r => r.passed).length}/${v.runs.length}`, notRun(k) ? 'not tested this run' : v.runs[v.runs.length - 1].passed ? 'passing' : 'failed this run'])
   L.push(lrows.length ? table(['System', 'First passed', 'Runs passed', 'Now'], lrows) : 'No system has passed yet. That is normal early on: the bar is set high on purpose.', '')
   L.push('', '_Paper research only. Past results don\'t guarantee future ones; stake small and keep testing on new data before trusting any system._')
 
@@ -1909,6 +1946,41 @@ function tennisInPlay(sw: TSwing[], cut: string): { lines: string[]; found: Foun
 // and lay side doesn't look like a move. Trades never use it: they're priced at what was on offer.
 // Trades are priced at what was really on offer: back at the best back, hedge at the best lay.
 type RecSnap = { market_id: string; at: string; inplay?: boolean; runners: [number, number | null, number, number | null, number, number | null][] }
+// Volatility and option ideas checked on the recorder's real back and lay prices: how much prices really move,
+// whether the barrier formula holds, how often moves are jumps, whether jumps carry on, and whether stability lasts.
+type RecVol = {
+  bands: { hi: number; lo: number; mid: number[]; ltp: number[]; revMid: number[]; revLtp: number[] }[]
+  fc: { mid: [number, number][]; ltp: [number, number][] }
+  barrier: { m: number; mid: number[]; ltp: number[] }[]
+  z: { mid: number[]; ltp: number[] }
+  jumps: { when: 'early' | 'late'; dir: 'short' | 'drift'; n: number; cont: number[]; followTake: number[]; fadeTake: number[]; followOffer: number[]; fadeOffer: number[]; tried: number }[]
+  stab: Record<string, number[]>
+}
+function recordedVolatilityLines(V: RecVol): string[] {
+  const L: string[] = ['', '### Volatility and option ideas on real prices', '',
+    'The same questions as the history sections, answered with the recorder\'s real back and lay prices (the midpoint is always a real ladder price), minute by minute, for the top six runners 30 minutes before the off. Each check also runs on the last traded price, so you can see how much of the "volatility" in the history files was just trades landing on the back side, then the lay side.', '']
+  const pc = (a: number, b: number) => b ? `${(a / b * 100).toFixed(1)}%` : '–'
+  const corr = (xy: [number, number][]) => { if (xy.length < 10) return NaN; const mx = avg(xy.map(p => p[0])), my = avg(xy.map(p => p[1])); let sxy = 0, sxx = 0, syy = 0; for (const [x, y] of xy) { sxy += (x - mx) * (y - my); sxx += (x - mx) ** 2; syy += (y - my) ** 2 } return sxx && syy ? sxy / Math.sqrt(sxx * syy) : NaN }
+  L.push('**1. How much prices really move.** Ticks per minute on the real midpoint against the last traded price, and how often a move is reversed the very next minute. A last traded price that keeps flipping back is bouncing across the spread, not moving.', '',
+    table(['Time before the off', 'Minutes', 'Ticks a minute: real midpoint', 'Ticks a minute: last traded', 'Reversed next minute: midpoint', 'Reversed next minute: last traded'],
+      V.bands.map(b => [b.lo === 0 ? 'last 5 min' : `${b.hi} to ${b.lo} min`, b.mid.length.toLocaleString('en-GB'), b.mid.length ? avg(b.mid).toFixed(2) : '–', b.ltp.length ? avg(b.ltp).toFixed(2) : '–', pc(b.revMid[1], b.revMid[0]), pc(b.revLtp[1], b.revLtp[0])])), '')
+  const cm = corr(V.fc.mid), cl = corr(V.fc.ltp)
+  L.push(`**2. Can volatility be forecast?** Correlation between ticks moved in the last 10 minutes and the next 10 (40, 30 and 20 minutes out): real midpoint ${Number.isNaN(cm) ? '–' : cm.toFixed(2)} (${V.fc.mid.length.toLocaleString('en-GB')} checks), last traded ${Number.isNaN(cl) ? '–' : cl.toFixed(2)}. Higher means a busy market tends to stay busy, which is what any volatility trade relies on.`, '')
+  L.push('**3. The barrier formula on real prices.** For a level 1, 1.5 or 2 "usual moves" (σ√10, σ from the last 10 minutes) away, the formula 2(1 − Φ) gives the chance of touching it within 10 minutes. Checked every minute, not continuously, so the formula should slightly overstate. If real prices touch far more often, moves come in jumps; if only the last traded price does, the extra touches were the spread.', '',
+    table(['Level', 'Formula says', 'Touched: real midpoint', 'Touched: last traded', 'Checks (midpoint)'],
+      V.barrier.map(b => [`${b.m} σ√10`, `${(2 * (1 - normCdf(b.m)) * 100).toFixed(1)}%`, pc(b.mid[1], b.mid[0]), pc(b.ltp[1], b.ltp[0]), b.mid[0].toLocaleString('en-GB')])), '')
+  L.push(`**4. How often a minute's move is a jump.** Moves of 3 or more times the usual size (σ from the previous 10 minutes). A normal distribution gives 0.27% for 3σ and 0.006% for 4σ. Real midpoint: ${pc(V.z.mid[1], V.z.mid[0])} and ${pc(V.z.mid[2], V.z.mid[0])} of ${V.z.mid[0].toLocaleString('en-GB')} minutes. Last traded: ${pc(V.z.ltp[1], V.z.ltp[0])} and ${pc(V.z.ltp[2], V.z.ltp[0])}. (Flat spells, where σ is zero, are left out.)`, '')
+  const r = (xs: number[]) => xs.length ? `${pct(avg(xs), 2)}${xs.length > 2 ? ` (p ${pfmt(pOf(tStat(xs)))})` : ''}` : '–'
+  L.push('**5. Do jumps carry on? (buying volatility)** A jump: the real midpoint moves 3+ ticks and 3σ+ in one minute. You get on a minute later (the delayed key) and close 5 minutes after that. "Carried on" is the average further move in the jump\'s direction once you could get on. Follow = back a shortener or lay a drifter; fade = the opposite. Taking prices: the best price on offer. Offering: your order rests on your side of the spread for up to 3 minutes; the exit is offered the same way (taken if it hasn\'t filled 3 minutes later). Returns per £1 after commission; p is the chance of a return this good with no real edge.', '',
+    table(['Jump', 'Jumps', 'Carried on (ticks)', 'Follow, taking', 'Fade, taking', 'Follow, offering', 'Fade, offering', 'Offers filled'],
+      V.jumps.map(j => [`${j.dir === 'short' ? 'Shortened' : 'Drifted'}, ${j.when === 'early' ? '50 to 15 min out' : 'last 15 min'}`, j.n.toLocaleString('en-GB'), j.cont.length ? sgn1(avg(j.cont), 2) : '–', r(j.followTake), r(j.fadeTake), r(j.followOffer), r(j.fadeOffer), j.tried ? pc(j.followOffer.length + j.fadeOffer.length, 2 * j.tried) : '–'])), '')
+  const names: Record<string, string> = { stable: 'Stable: range 3+ ticks, ended near where it started', between: 'In between', trending: 'Trending: moved most of its range one way', flat: 'Flat (under 2 ticks)' }
+  L.push('**6. Does stability last? (selling volatility)** Each check sorted by how the real midpoint behaved over the previous 10 minutes; the columns show the next 10. Range trading only makes sense if stable markets stay in range more often than the rest.', '',
+    table(['Last 10 minutes looked', 'Checks', 'Stayed in its range (±1 tick) next 10 min', 'Average move next 10 min (ticks)'],
+      ['stable', 'between', 'trending', 'flat'].map(k => { const x = V.stab[k]; return [names[k], x[0].toLocaleString('en-GB'), pc(x[1], x[0]), x[0] ? (x[2] / x[0]).toFixed(1) : '–'] })), '')
+  return L
+}
+
 async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
   const L = ['', '## Your own recordings (real back and lay prices)', '']
   const since = new Date(Date.now() - 120 * 86_400_000).toISOString()
@@ -1939,6 +2011,15 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
   // drift fades split by knock-on or own news (chances from the midpoint of every runner)
   const driftCls = { knock: { taker: [] as number[], maker: [] as number[], n: 0 }, mixed: { taker: [] as number[], maker: [] as number[], n: 0 }, own: { taker: [] as number[], maker: [] as number[], n: 0 } }
   const rangeR = { top: { real: [] as number[], ltp: [] as number[], maker: [] as number[], tried: 0 }, bottom: { real: [] as number[], ltp: [] as number[], maker: [] as number[], tried: 0 } }
+  // volatility and option checks on real prices (see the block at the end of the race loop)
+  const V = {
+    bands: [[60, 45], [45, 30], [30, 15], [15, 5], [5, 0]].map(([hi, lo]) => ({ hi, lo, mid: [] as number[], ltp: [] as number[], revMid: [0, 0], revLtp: [0, 0] })),
+    fc: { mid: [] as [number, number][], ltp: [] as [number, number][] },
+    barrier: [1, 1.5, 2].map(m => ({ m, mid: [0, 0], ltp: [0, 0] })),
+    z: { mid: [0, 0, 0], ltp: [0, 0, 0] },                                     // minutes, 3σ+ moves, 4σ+ moves
+    jumps: (['early', 'late'] as const).flatMap(when => (['short', 'drift'] as const).map(dir => ({ when, dir, n: 0, cont: [] as number[], followTake: [] as number[], fadeTake: [] as number[], followOffer: [] as number[], fadeOffer: [] as number[], tried: 0 }))),
+    stab: { stable: [0, 0, 0], between: [0, 0, 0], trending: [0, 0, 0], flat: [0, 0, 0] } as Record<string, number[]>,   // checks, stayed in range, total move
+  }
   const fade: { month: string; ret: number }[] = [], support: { group: string; jockey: string; ret: number; won: boolean }[] = []
   for (const [day, ms] of byDay) {
     const snaps = new Map<string, RecSnap[]>()
@@ -2094,6 +2175,99 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
           }
         }
       }
+      // ---- volatility and option checks on real prices: top six runners 30 minutes out, minute by minute
+      {
+        const at30 = byMin.get(30) ?? byMin.get(31) ?? byMin.get(29)
+        const ids = at30 ? [...at30.entries()].sort((a, b) => a[1].mid - b[1].mid).slice(0, 6).map(([id]) => id) : []
+        const sd = (xs: number[]) => { if (xs.length < 2) return 0; const mu = avg(xs); return Math.sqrt(xs.reduce((q, x) => q + (x - mu) ** 2, 0) / (xs.length - 1)) }
+        for (const id of ids) {
+          // carried-forward series, index = minutes before the off (0..60): tick index and log price, on the midpoint and on the last trade
+          const km = new Float64Array(61).fill(NaN), kl = new Float64Array(61).fill(NaN), gm = new Float64Array(61).fill(NaN), gl = new Float64Array(61).fill(NaN)
+          let a1 = NaN, a2 = NaN, a3 = NaN, a4 = NaN
+          for (let t = 60; t >= 0; t--) {
+            const v = byMin.get(t)?.get(id)
+            if (v?.mid) { a1 = tickIndex(v.mid); a3 = Math.log(v.mid) }
+            if (v?.ltp && v.ltp > 1) { a2 = tickIndex(v.ltp); a4 = Math.log(v.ltp) }
+            km[t] = a1; kl[t] = a2; gm[t] = a3; gl[t] = a4
+          }
+          // 1. movement per minute and how often a move is reversed the next minute (bouncing between back and lay)
+          for (let t = 59; t >= 1; t--) {
+            const b = V.bands.find(x => t < x.hi && t >= x.lo)!
+            for (const [k, arr, rev] of [[km, b.mid, b.revMid], [kl, b.ltp, b.revLtp]] as const) {
+              const d1 = k[t] - k[t + 1], d2 = k[t - 1] - k[t]
+              if (Number.isNaN(d1) || Number.isNaN(d2)) continue
+              arr.push(Math.abs(d1))
+              if (d1 !== 0) { rev[0]++; if (d2 !== 0 && Math.sign(d2) !== Math.sign(d1)) rev[1]++ }
+            }
+          }
+          for (const t of [40, 30, 20]) {
+            // 2. does the last 10 minutes' movement forecast the next 10?
+            for (const [k, arr] of [[km, V.fc.mid], [kl, V.fc.ltp]] as const) {
+              let past = 0, next = 0, ok = true
+              for (let j = t; j < t + 10; j++) { const d = Math.abs(k[j] - k[j + 1]); if (Number.isNaN(d)) ok = false; else past += d }
+              for (let j = t - 10; j < t; j++) { const d = Math.abs(k[j] - k[j + 1]); if (Number.isNaN(d)) ok = false; else next += d }
+              if (ok) arr.push([past, next])
+            }
+            // 3. barrier test: chance of touching a level b away within 10 minutes, 2(1 − Φ(b ÷ σ√10)), against what happened
+            for (const [g, key] of [[gm, 'mid'], [gl, 'ltp']] as const) {
+              const ch: number[] = []
+              for (let j = t; j < t + 10; j++) { const d = g[j] - g[j + 1]; if (!Number.isNaN(d)) ch.push(d) }
+              const sig = sd(ch)
+              if (ch.length < 8 || sig <= 0 || Number.isNaN(g[t])) continue
+              let up = -Infinity, dn = Infinity
+              for (let j = t - 1; j >= t - 10; j--) { if (Number.isNaN(g[j])) continue; up = Math.max(up, g[j] - g[t]); dn = Math.min(dn, g[j] - g[t]) }
+              if (up === -Infinity) continue
+              for (const br of V.barrier) { const lvl = br.m * sig * Math.sqrt(10); br[key][0] += 2; if (up >= lvl) br[key][1]++; if (-dn >= lvl) br[key][1]++ }
+            }
+          }
+          // 4. how often a single minute's move is 3 or 4 times the usual size (a normal distribution: 0.27% and 0.006%)
+          for (let t = 50; t >= 1; t--) for (const [g, key] of [[gm, 'mid'], [gl, 'ltp']] as const) {
+            const ch: number[] = []
+            for (let j = t + 1; j <= t + 10; j++) { const d = g[j] - g[j + 1]; if (!Number.isNaN(d)) ch.push(d) }
+            const sig = sd(ch), d = g[t] - g[t + 1]
+            if (ch.length < 8 || sig <= 0 || Number.isNaN(d)) continue
+            V.z[key][0]++; if (Math.abs(d) >= 3 * sig) V.z[key][1]++; if (Math.abs(d) >= 4 * sig) V.z[key][2]++
+          }
+          // 5. jumps on the midpoint (3+ ticks and 3σ+ in a minute): does the move carry on once you could get on (a minute later)?
+          for (let t = 50; t >= 7; t--) {
+            const d = km[t] - km[t + 1]
+            if (Number.isNaN(d) || Math.abs(d) < 3) continue
+            const ch: number[] = []
+            for (let j = t + 1; j <= t + 10; j++) { const x = gm[j] - gm[j + 1]; if (!Number.isNaN(x)) ch.push(x) }
+            const sig = sd(ch)
+            if (ch.length < 8 || sig <= 0 || Math.abs(gm[t] - gm[t + 1]) < 3 * sig) continue
+            const dir = d < 0 ? 'short' : 'drift', when = t > 15 ? 'early' : 'late'
+            const J = V.jumps.find(x => x.dir === dir && x.when === when)!
+            J.n++
+            const H = 5, tin = t - 1, tout = t - 1 - H
+            if (!Number.isNaN(km[tin]) && !Number.isNaN(km[tout])) J.cont.push((dir === 'short' ? -1 : 1) * (km[tout] - km[tin]))
+            const vin = byMin.get(tin)?.get(id), vout = (byMin.get(tout) ?? atOff).get(id)
+            const backRet = (inP: number, outP: number) => { const g = inP / outP - 1; return g > 0 ? g * (1 - C) : g }
+            const layRet = (inP: number, outP: number) => { const g = 1 - inP / outP; return g > 0 ? g * (1 - C) : g }
+            // taking: back at the best back on offer (out at the best lay), or lay at the best lay (out at the best back)
+            if (vin?.back && vout?.lay) (dir === 'short' ? J.followTake : J.fadeTake).push(backRet(vin.back, vout.lay))
+            if (vin?.lay && vout?.back) (dir === 'short' ? J.fadeTake : J.followTake).push(layRet(vin.lay, vout.back))
+            // offering: rest an order on your side of the spread for up to 3 minutes; exit offered the same way
+            J.tried++
+            const fb = offerBack(byMin, id, tin)
+            if (fb) { const xp = exitLay(byMin, id, Math.max(0, fb.j - H)); if (xp) (dir === 'short' ? J.followOffer : J.fadeOffer).push(backRet(fb.price, xp)) }
+            const fl = offerLay(byMin, id, tin)
+            if (fl) { const xp = exitBack(byMin, id, Math.max(0, fl.j - H)); if (xp) (dir === 'short' ? J.fadeOffer : J.followOffer).push(layRet(fl.price, xp)) }
+            t -= H                                                                     // don't count the same move twice
+          }
+          // 6. does a market that looked stable for 10 minutes stay in its range for the next 10?
+          for (const t of [50, 40, 30, 20]) {
+            let lo = Infinity, hi = -Infinity, ok = true
+            for (let j = t; j <= t + 10; j++) { if (Number.isNaN(km[j])) { ok = false; break } lo = Math.min(lo, km[j]); hi = Math.max(hi, km[j]) }
+            if (!ok || Number.isNaN(km[t - 10])) continue
+            const w = hi - lo, net = Math.abs(km[t] - km[t + 10])
+            const cls = w < 2 ? 'flat' : w >= 3 && net <= 0.25 * w ? 'stable' : net >= 0.75 * w ? 'trending' : 'between'
+            let stayed = 1
+            for (let j = t - 1; j >= t - 10; j--) if (km[j] < lo - 1 || km[j] > hi + 1) { stayed = 0; break }
+            V.stab[cls][0]++; V.stab[cls][1] += stayed; V.stab[cls][2] += Math.abs(km[t - 10] - km[t])
+          }
+        }
+      }
       // jockey plus market support: did the horse shorten or drift (midpoint) in the last 5 minutes? Back at SP.
       const five = byMin.get(5)
       if (five && m.bsp && m.winners) for (const r of m.runners ?? []) {
@@ -2119,6 +2293,7 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
     table(['Trade', 'Trades', 'Taking prices: return', 'p', 'Offering prices: filled', 'Offering: return', 'p', 'Last traded: return'], (['top', 'bottom'] as const).map(sd => { const x = rangeR[sd]; return [sd === 'top' ? 'Back at the top of the range' : 'Lay at the bottom of the range', x.real.length, x.real.length ? pct(avg(x.real), 2) : '–', x.real.length > 2 ? pfmt(pOf(tStat(x.real))) : '–', x.tried ? `${Math.round(x.maker.length / x.tried * 100)}%` : '–', x.maker.length ? pct(avg(x.maker), 2) : '–', x.maker.length > 2 ? pfmt(pOf(tStat(x.maker))) : '–', x.ltp.length ? pct(avg(x.ltp), 2) : '–'] })), '')
   L.push('**Knock-on against own-news drifts on real prices** (8+ ticks in 3 minutes on the midpoint, still out a minute later; close after 10). Knock-on: 60%+ of the lost chance is explained by money going on to the others; own news: under 25%. The 100% idea says knock-on drifts should come back and own-news drifts shouldn\'t.', '',
     table(['Drift', 'Signals', 'Taking prices: return', 'p', 'Offering prices: filled', 'Offering: return', 'p'], (['knock', 'mixed', 'own'] as const).map(c => { const x = driftCls[c]; return [c === 'knock' ? 'Knock-on (others were backed)' : c === 'own' ? 'Own news (nothing else steamed)' : 'Mixed', x.n, x.taker.length ? pct(avg(x.taker), 2) : '–', x.taker.length > 2 ? pfmt(pOf(tStat(x.taker))) : '–', x.n ? `${Math.round(x.maker.length / x.n * 100)}%` : '–', x.maker.length ? pct(avg(x.maker), 2) : '–', x.maker.length > 2 ? pfmt(pOf(tStat(x.maker))) : '–'] })), '')
+  L.push(...recordedVolatilityLines(V))
   const groups = ['Shortened 5%+ in the last 5 min', 'Steady', 'Drifted 5%+ in the last 5 min']
   L.push('**Market support in the last 5 minutes** (back at Betfair SP):', '', table(['Group', 'Runners', 'Won', 'Return at SP', 'p'], groups.map(g => {
     const xs = support.filter(x => x.group === g).map(x => x.ret)
@@ -2156,4 +2331,4 @@ function resultsBlock(what: string, found: Found[], tested: number, trading: boo
 
 if (process.env.SCOUT_NO_MAIN !== '1') main().then(() => process.exit(0), e => { log.error('Scout stopped:', errText(e)); process.exit(1) })
 
-export { tennisSwings, tennisInPlay, favouriteTrading, rangeSection, rangeStats, RANGE_T, footballOptions, impliedRate, poisAtLeast, marketEvents, wholeMarketSection, newMarketObs, stakingPlans }
+export { recordingsStudy, tennisSwings, tennisInPlay, favouriteTrading, rangeSection, rangeStats, RANGE_T, footballOptions, impliedRate, poisAtLeast, marketEvents, wholeMarketSection, newMarketObs, stakingPlans }
