@@ -527,7 +527,8 @@ async function main() {
   const report = L.join('\n')
   console.log('\n' + report + '\n')
   for (const [path, body, type] of [[`${REPORT_DIR}/latest.md`, report, 'text/markdown'], [`${REPORT_DIR}/scout-${today}.md`, report, 'text/markdown'], [`${REPORT_DIR}/ledger.json`, JSON.stringify(ledger), 'application/json']] as const) {
-    const { error } = await store.upload(path, Buffer.from(body), { contentType: type, upsert: true })
+    // cacheControl 60: otherwise the storage service may keep showing the previous report for up to an hour
+    const { error } = await store.upload(path, Buffer.from(body), { contentType: type, upsert: true, cacheControl: '60' })
     if (error) log.warn(`Couldn't save ${path}: ${error.message}`)
   }
   log.info('Scout: report saved. Open FlowState → Betfair → Insights to read it.')
