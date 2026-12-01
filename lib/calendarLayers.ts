@@ -1,0 +1,78 @@
+import { listCalendars, listCalendarEvents, type GcalEvent } from '@/lib/googleCalendar'
+
+// Optional read-only "layers" shown on the FlowState calendar, each switchable on/off.
+//   liverpool   fixtures (Premier League + Champions League) from fixturedownload.com's free feed
+//   uk          UK bank holidays (gov.uk, England & Wales)
+//   christian   Google's public "Christian Holidays" calendar
+//   birthdays   Google's Birthdays calendar (from your contacts)
+//   cal:<id>    any other calendar on the Google account (family, work, home, ...)
+
+export type LayerInfo = { id: string; name: string; color: string }
+
+const FIXED: LayerInfo[] = [
+  { id: 'liverpool', name: 'Liverpool FC', color: '#e4002b' },
+  { id: 'uk', name: 'UK holidays', color: '#14b8a6' },
+  { id: 'christian', name: 'Christian holidays', color: '#c9a227' },
+  { id: 'birthdays', name: 'Birthdays', color: '#ec4899' },
+]
+const CHRISTIAN_ID = 'en.christian#holiday@group.v.calendar.google.com'
+const BIRTHDAYS_ID = 'addressbook#contacts@group.v.calendar.google.com'
+
+export async function availableLayers(): Promise<{ layers: LayerInfo[]; error?: string }> {
+  try {
+    const cals = await listCalendars()
+    const extra = cals
+      .filter(c => !c.primary && c.id !== CHRISTIAN_ID && c.id !== BIRTHDAYS_ID && !/#holiday@|^addressbook#/.test(c.id))
+      .map(c => ({ id: 'cal:' + c.id, name: c.name, color: c.color }))
+    return { layers: [...FIXED, ...extra] }
+  } catch (e) {
+    return { layers: FIXED, error: e instanceof Error ? e.message : 'Google Calendar unavailable' }
+  }
+}
+
+const dateIn = (d: Date, tz: string) => d.toLocaleDateString('en-CA', { timeZone: tz })
+const minIn = (d: Date, tz: string) => {
+  const [h, m] = d.toLocaleTimeString('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false }).split(':').map(Number)
+  return (h % 24) * 60 + m
+}
+
+async function liverpool(from: string, to: string): Promise<GcalEvent[]> {
+  // A season runs Aug -> May; the feed slug uses the starting year.
+  const seasons = new Set<number>()
+  for (const d of [from, to]) { const y = +d.slice(0, 4), m = +d.slice(5, 7); seasons.add(m >= 7 ? y : y - 1) }
+  const out: GcalEvent[] = []
+  for (const y of Array.from(seasons)) {
+    for (const [comp, label] of [['epl', 'PL'], ['champions-league', 'UCL']] as const) {
+      const res = await fetch(`https://fixturedownload.com/feed/json/${comp}-${y}/liverpool`, { next: { revalidate: 6 * 3600 } })
+      if (!res.ok) continue
+      const games = await res.json() as { MatchNumber: number; DateUtc: string; Location: string; HomeTeam: string; AwayTeam: string; HomeTeamScore: number | null; AwayTeamScore: number | null }[]
+      for (const g of games) {
+        const kick = new Date(g.DateUtc.replace(' ', 'T'))
+        const date = dateIn(kick, 'Europe/London')
+        if (date < from || date > to) continue
+        const start = minIn(kick, 'Europe/London')
+        const score = g.HomeTeamScore !== null && g.AwayTeamScore !== null ? ` (${g.HomeTeamScore}-${g.AwayTeamScore})` : ''
+        out.push({ id: `lfc-${comp}-${g.MatchNumber}`, title: `⚽ ${g.HomeTeam} v ${g.AwayTeam}${score} · ${label}`, date, startMin: start, endMin: start + 105, allDay: false, link: null })
+      }
+    }
+  }
+  return out
+}
+
+async function ukHolidays(from: string, to: string): Promise<GcalEvent[]> {
+  const res = await fetch('https://www.gov.uk/bank-holidays.json', { next: { revalidate: 24 * 3600 } })
+  if (!res.ok) throw new Error('gov.uk bank holidays ' + res.status)
+  const data = await res.json() as { 'england-and-wales': { events: { title: string; date: string }[] } }
+  return data['england-and-wales'].events
+    .filter(e => e.date >= from && e.date <= to)
+    .map(e => ({ id: 'ukhol-' + e.date, title: '🇬🇧 ' + e.title, date: e.date, startMin: null, endMin: null, allDay: true, link: null }))
+}
+
+export async function layerEvents(layer: string, from: string, to: string): Promise<GcalEvent[]> {
+  if (layer === 'liverpool') return liverpool(from, to)
+  if (layer === 'uk') return ukHolidays(from, to)
+  if (layer === 'christian') return listCalendarEvents(CHRISTIAN_ID, from, to)
+  if (layer === 'birthdays') return listCalendarEvents(BIRTHDAYS_ID, from, to)
+  if (layer.startsWith('cal:')) return listCalendarEvents(layer.slice(4), from, to)
+  return []
+}

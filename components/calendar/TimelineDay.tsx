@@ -62,7 +62,7 @@ export function TimelineDay({
   const habitBlocks: TLBlock[] = timedHabits.map(({ h, min }) => ({ id:'h-'+h.id, kind:'habit', title:(h.emoji?h.emoji+' ':'')+h.title, color:h.color, start:min, duration:h.durationMin ?? 30, timed:true, habit:h }))
 
   const gcalTimed = gcal.filter(g => !g.allDay && g.startMin !== null)
-  const gcalBlocks: TLBlock[] = gcalTimed.map(g => ({ id:'g-'+g.id, kind:'gcal', title:g.title, color:GCAL_COLOR, start:g.startMin as number, duration:Math.max(15, (g.endMin ?? (g.startMin as number) + 30) - (g.startMin as number)), timed:true, gcal:g }))
+  const gcalBlocks: TLBlock[] = gcalTimed.map(g => ({ id:'g-'+g.id, kind:'gcal', title:g.title, color:g.color ?? GCAL_COLOR, start:g.startMin as number, duration:Math.max(15, (g.endMin ?? (g.startMin as number) + 30) - (g.startMin as number)), timed:true, gcal:g }))
   const gcalAllDay = gcal.filter(g => g.allDay)
 
   const laidOut = layoutTimelineBlocks([...taskBlocks, ...reminderBlocks, ...habitBlocks, ...gcalBlocks])
@@ -91,10 +91,10 @@ export function TimelineDay({
       {anytimeItems.length > 0 && (
         <div style={{ padding:'0.3rem 0.4rem', borderBottom:'1px solid '+C.border, background:'rgba(255,255,255,0.015)', display:'flex', flexDirection:'column', gap:'0.2rem' }}>
           {anytimeItems.map((it, i) => it.kind === 'gcal' ? (
-            <div key={'ag'+i} onClick={() => onOpenGcal(it.g)}
-              title="Google Calendar (all day) - click to edit"
-              style={{ display:'flex', alignItems:'center', gap:'0.25rem', padding:'0.12rem 0.3rem', borderRadius:'0.3rem', background:GCAL_COLOR+'18', border:'1px solid '+GCAL_COLOR+'40', cursor:'pointer' }}>
-              <span style={{ fontSize:'0.58rem', fontWeight:600, color:GCAL_COLOR, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{'📅 ' + it.g.title}</span>
+            <div key={'ag'+i} onClick={() => { if (!it.g.readOnly) onOpenGcal(it.g) }}
+              title={it.g.readOnly ? it.g.title : 'Google Calendar (all day) - click to edit'}
+              style={{ display:'flex', alignItems:'center', gap:'0.25rem', padding:'0.12rem 0.3rem', borderRadius:'0.3rem', background:(it.g.color ?? GCAL_COLOR)+'18', border:'1px solid '+(it.g.color ?? GCAL_COLOR)+'40', cursor:it.g.readOnly?'default':'pointer' }}>
+              <span style={{ fontSize:'0.58rem', fontWeight:600, color:it.g.color ?? GCAL_COLOR, whiteSpace:'normal', overflowWrap:'anywhere' }}>{(it.g.readOnly ? '' : '📅 ') + it.g.title}</span>
             </div>
           ) : it.kind === 'reminder' ? (
             <div key={'ar'+i} onClick={() => onOpenReminder(it.r)}
@@ -143,7 +143,7 @@ export function TimelineDay({
                   b.kind === 'task' && b.task ? (start, duration) => onCommitTask(b.task!, start, duration)
                   : b.kind === 'reminder' && b.reminder ? (start, duration) => onCommitReminder(b.reminder!, start, duration)
                   : b.kind === 'habit' && b.habit ? (start, duration) => onCommitHabit(b.habit!, start, duration)
-                  : b.kind === 'gcal' && b.gcal ? (start, duration) => onCommitGcal(b.gcal!, start, duration)
+                  : b.kind === 'gcal' && b.gcal && !b.gcal.readOnly ? (start, duration) => onCommitGcal(b.gcal!, start, duration)
                   : undefined
                 }
                 onMoveDay={newDate => onMoveItemDay(b, date, newDate)}
@@ -151,7 +151,7 @@ export function TimelineDay({
                   if (b.kind === 'task' && b.task) onOpenTask(b.task)
                   else if (b.kind === 'reminder' && b.reminder) onOpenReminder(b.reminder)
                   else if (b.kind === 'habit' && b.habit) onOpenHabit(b.habit)
-                  else if (b.kind === 'gcal' && b.gcal) onOpenGcal(b.gcal)
+                  else if (b.kind === 'gcal' && b.gcal && !b.gcal.readOnly) onOpenGcal(b.gcal)
                 }}
                 onHover={e => b.kind === 'task' && b.task ? onHoverTask(e, b.task) : onHoverGeneric(e, b.color, b.title, [fmtHour12(b.start) + ' · ' + b.duration + 'min'])}
                 onHoverEnd={onHoverEnd}

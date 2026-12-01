@@ -208,6 +208,40 @@ function CalendarPageInner() {
     return () => { cancelled = true }
   }, [gcalRange, gcalOn, gcalKey])
 
+  // ---- Calendar layers (read-only, each switchable): Liverpool, UK + Christian holidays, birthdays, other Google calendars ----
+  type LayerInfo = { id: string; name: string; color: string }
+  const [layerList, setLayerList] = useState<LayerInfo[]>([])
+  const [layerOff, setLayerOff] = useState<string[]>([])
+  const [layerByDate, setLayerByDate] = useState<Record<string, GEvent[]>>({})
+  const [layerErrs, setLayerErrs] = useState<Record<string, string>>({})
+  useEffect(() => {
+    try { setLayerOff(JSON.parse(localStorage.getItem('flowstate_layers_off') || '[]')) } catch {}
+    fetch('/api/calendar-layers?list=1').then(r => r.json()).then((d: { layers?: LayerInfo[] }) => setLayerList(d.layers ?? [])).catch(() => {})
+  }, [])
+  function toggleLayer(id: string) {
+    setLayerOff(prev => {
+      const next = prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
+      try { localStorage.setItem('flowstate_layers_off', JSON.stringify(next)) } catch {}
+      return next
+    })
+  }
+  const layersOnKey = layerList.filter(l => !layerOff.includes(l.id)).map(l => l.id).join(',')
+  useEffect(() => {
+    if (!layersOnKey) { setLayerByDate({}); setLayerErrs({}); return }
+    const [from, to] = gcalRange.split('|')
+    let cancelled = false
+    fetch(`/api/calendar-layers?from=${from}&to=${to}&layers=${encodeURIComponent(layersOnKey)}`)
+      .then(r => r.json()).then((d: { events?: GEvent[]; errors?: Record<string, string> }) => {
+        if (cancelled) return
+        const colorOf = new Map(layerList.map(l => [l.id, l.color]))
+        const map: Record<string, GEvent[]> = {}
+        for (const e of d.events ?? []) (map[e.date] ??= []).push({ ...e, color: colorOf.get(e.layer ?? '') ?? undefined })
+        setLayerByDate(map); setLayerErrs(d.errors ?? {})
+      }).catch(() => {})
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gcalRange, layersOnKey])
+
   // ---- Editing Google's own events (blue blocks) ----
   // Optimistic: the local copy updates at once, Google is written in the
   // background, and a failure re-fetches so what you see is always Google's truth.
@@ -508,6 +542,7 @@ function CalendarPageInner() {
   async function onMoveItemDay(block: TLBlock, fromDate: string, newDate: string) {
     if (fromDate === newDate) return
     if (block.kind === 'gcal' && block.gcal) {
+      if (block.gcal.readOnly) return
       const g = block.gcal
       patchGcalLocal(g, { date: newDate })
       gcalWrite({ action: 'event-update', eventId: g.id, date: newDate, allDay: g.allDay, startMin: g.startMin ?? undefined, endMin: g.endMin ?? undefined })
@@ -880,6 +915,21 @@ function CalendarPageInner() {
         <input type="checkbox" checked={gcalOn} onChange={e => toggleGcal(e.target.checked)} style={{ accentColor:'#4d9fff', cursor:'pointer' }} />
         Google Calendar sync
       </label>
+      {layerList.length > 0 && (
+        <div style={{ display:'flex', gap:'0.35rem', flexWrap:'wrap', alignItems:'center', margin:'0 1.25rem 0.5rem' }}>
+          <span style={{ fontSize:'0.6rem', fontWeight:700, letterSpacing:'0.1em', textTransform:'uppercase', color:C.muted }}>Layers</span>
+          {layerList.map(l => {
+            const on = !layerOff.includes(l.id)
+            return (
+              <button key={l.id} type="button" onClick={() => toggleLayer(l.id)} title={layerErrs[l.id] ?? (on ? 'Click to hide' : 'Click to show')}
+                style={{ display:'flex', alignItems:'center', gap:'0.3rem', padding:'0.2rem 0.6rem', borderRadius:'9999px', cursor:'pointer', fontFamily:'inherit', fontSize:'0.68rem', fontWeight:600,
+                  background: on ? l.color+'22' : 'transparent', border:'1px solid '+(layerErrs[l.id] && on ? C.red : on ? l.color+'88' : C.border), color: on ? l.color : C.muted }}>
+                <span style={{ width:7, height:7, borderRadius:'50%', background: on ? l.color : C.muted }} />{l.name}{layerErrs[l.id] && on ? ' ⚠' : ''}
+              </button>
+            )
+          })}
+        </div>
+      )}
       {gcalOn && gcalErr && (
         <div style={{ margin:'0 1.25rem 0.5rem', padding:'0.5rem 0.75rem', background:'rgba(255,184,0,0.08)', border:'1px solid rgba(255,184,0,0.25)', borderRadius:'0.6rem', color:C.amber, fontSize:'0.72rem', lineHeight:1.5 }}>
           <b>Google Calendar not syncing:</b> {gcalErr}
@@ -1203,7 +1253,7 @@ function CalendarPageInner() {
                   tasks={tasks}
                   reminders={dateReminders}
                   habits={dateHabits}
-                  gcal={gcalByDate[date] ?? []}
+                  gcal={[...(gcalByDate[date] ?? []), ...(layerByDate[date] ?? [])]}
                   onCommitGcal={commitGcalTime}
                   onOpenGcal={setEditingGcal}
                   isToday={date === todayStr}
