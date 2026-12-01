@@ -31,7 +31,7 @@ import type { BtSport } from '../../lib/betfair/backtest'
 // country (there's no league filter), so football is limited to the countries of
 // the big leagues; cup and European ties are included when the home side is from one.
 const SPORTS: Record<BtSport, { name: string; types: string[]; countries: string[]; keep?: (m: HistMarket) => boolean }> = {
-  racing: { name: 'Horse Racing', types: ['WIN'], countries: ['GB', 'IE'] },
+  racing: { name: 'Horse Racing', types: ['WIN', 'PLACE'], countries: ['GB', 'IE'] },
   football: { name: 'Soccer', types: ['MATCH_ODDS', 'OVER_UNDER_25', 'BOTH_TEAMS_TO_SCORE', 'CORRECT_SCORE'], countries: ['GB', 'ES', 'IT', 'DE', 'FR', 'NL', 'PT'] },
   tennis: { name: 'Tennis', types: ['MATCH_ODDS'], countries: [], keep: m => m.runners.length === 2 && !m.runners.some(([, n]) => n.includes('/')) },   // singles only
   golf: { name: 'Golf', types: ['WINNER'], countries: [] },

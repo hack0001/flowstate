@@ -40,7 +40,7 @@ export async function GET(req: NextRequest) {
       const edge = async (asc: boolean) => (await db.from('bf_snaps').select('at').order('at', { ascending: asc }).limit(1)).data?.[0]?.at ?? null
       const firstMarket = (await db.from('bf_markets').select('start_at').order('start_at', { ascending: true }).limit(1)).data?.[0]?.start_at ?? null
       const [rm, rr, fm, fr, tm, tr, gm, gr, snaps, archived, first, last, server, gaps] = await Promise.all([
-        count('bf_markets', b => b.eq('sport', 'racing')), count('bf_markets', b => b.eq('sport', 'racing').not('status', 'is', null)),
+        count('bf_markets', b => b.eq('sport', 'racing').eq('market_type', 'WIN')), count('bf_markets', b => b.eq('sport', 'racing').eq('market_type', 'WIN').not('status', 'is', null)),
         count('bf_markets', b => b.eq('sport', 'football')), count('bf_markets', b => b.eq('sport', 'football').not('status', 'is', null)),
         count('bf_markets', b => b.eq('sport', 'tennis')), count('bf_markets', b => b.eq('sport', 'tennis').not('status', 'is', null)),
         count('bf_markets', b => b.eq('sport', 'golf')), count('bf_markets', b => b.eq('sport', 'golf').not('status', 'is', null)),
@@ -58,10 +58,11 @@ export async function GET(req: NextRequest) {
       const now = Date.now()
       const sport = SPORTS.includes(q.get('sport') as Sport) ? q.get('sport') as Sport : 'racing'
       const [back, ahead] = WINDOW_H[sport]
-      const { data: markets, error } = await db.from('bf_markets')
+      let mq = db.from('bf_markets')
         .select('market_id, event, venue, market_name, market_type, race_type, start_at, off_at, runners, status, winners, total_matched, archived_at')
         .eq('sport', sport).gte('start_at', new Date(now - back * 3600_000).toISOString()).lt('start_at', new Date(now + ahead * 3600_000).toISOString())
-        .order('start_at', { ascending: true }).order('event').order('market_type').limit(sport === 'football' ? 150 : 80)
+      if (sport === 'racing') mq = mq.eq('market_type', 'WIN')      // Place markets are recorded for the scout, not listed here
+      const { data: markets, error } = await mq.order('start_at', { ascending: true }).order('event').order('market_type').limit(sport === 'football' ? 150 : 80)
       if (error) throw new Error(/does not exist|schema cache/i.test(error.message) ? missing : error.message)
       // one small request per race: how many snapshots, and when the latest was saved
       const races = await Promise.all((markets ?? []).map(async m => {

@@ -27,6 +27,7 @@ export async function GET(req: NextRequest) {
   const sport = q.get('sport') ?? '', day = q.get('day') ?? ''
   const offsets = Array.from(new Set((q.get('offsets') ?? '').split(',').map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 30 * 86_400))).slice(0, 12)
   const types = (q.get('types') ?? '').split(',').map(s => s.trim()).filter(s => /^[A-Z0-9_]+$/.test(s))
+  if (sport === 'racing' && !types.length) types.push('WIN')      // racing Place markets are only for the scout's Win-against-Place test
   if (!SPORTS.includes(sport) || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !offsets.length) return NextResponse.json({ error: 'Bad sport, day or times' }, { status: 400 })
   const from = `${day}T00:00:00Z`, to = new Date(new Date(from).getTime() + 86_400_000).toISOString()
 

@@ -1,4 +1,5 @@
-// Horse racing price recorder: GB and IE win markets.
+// Horse racing price recorder: GB and IE win markets, plus their place markets (lighter cadence,
+// kept for the scout's Win-against-Place test; the paper bot and the racing lists use Win only).
 //
 //   race list     every 5 min: races in the next 6 hours, with race type,
 //                 venue, runners, jockeys, trainers and so on (bf_markets)
@@ -33,6 +34,7 @@ type RawBook = {
 
 type Race = {
   id: string; start: number; name: string
+  type: 'WIN' | 'PLACE'
   stage: 'pre' | 'off'            // 'off' = waiting for the result
   offAt: number | null
   matched: number | null
@@ -90,27 +92,31 @@ export class RacingRecorder {
   // ---------------------------------------------------------------- race list
   async refreshCatalogue(now = Date.now()) {
     try {
-      const ask = (maxResults: number) => this.bf.read<RawCat[]>('listMarketCatalogue', {
-        filter: { eventTypeIds: ['7'], marketCountries: ['GB', 'IE'], marketTypeCodes: ['WIN'],
+      const ask = (maxResults: number, type: 'WIN' | 'PLACE') => this.bf.read<RawCat[]>('listMarketCatalogue', {
+        filter: { eventTypeIds: ['7'], marketCountries: ['GB', 'IE'], marketTypeCodes: [type],
           marketStartTime: { from: new Date(now - 30 * 60_000).toISOString(), to: new Date(now + 6 * 3600_000).toISOString() } },
         marketProjection: ['EVENT', 'MARKET_START_TIME', 'MARKET_DESCRIPTION', 'RUNNER_DESCRIPTION', 'RUNNER_METADATA'],
         sort: 'FIRST_TO_START', maxResults,
       })
       // Betfair caps how much one request may ask for; if it says no, ask for fewer races.
-      let cats: RawCat[] | null = null
-      for (const n of [100, 50, 25]) {
-        try { cats = await ask(n); break } catch (e) { if (!(e instanceof BetfairError && e.code === 'TOO_MUCH_DATA') || n === 25) throw e }
+      const typed: [RawCat, 'WIN' | 'PLACE'][] = []
+      for (const type of ['WIN', 'PLACE'] as const) {
+        let got: RawCat[] | null = null
+        for (const n of [100, 50, 25]) {
+          try { got = await ask(n, type); break } catch (e) { if (!(e instanceof BetfairError && e.code === 'TOO_MUCH_DATA') || n === 25) throw e }
+        }
+        for (const c of got ?? []) typed.push([c, type])
       }
-      if (!cats) return
+      if (!typed.length) return
       this.ok()
       this.lastCatalogue = now
-      const rows = cats.map(c => {
+      const rows = typed.map(([c, type]) => {
         const start = c.marketStartTime
         const time = new Date(start).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })
         const venue = c.event?.venue ?? c.event?.name ?? 'Unknown'
         if (this.settled.has(c.marketId)) return null
         if (!this.races.has(c.marketId)) {
-          this.races.set(c.marketId, { id: c.marketId, start: new Date(start).getTime(), name: `${venue} ${time}`, stage: 'pre', offAt: null,
+          this.races.set(c.marketId, { id: c.marketId, start: new Date(start).getTime(), name: `${venue} ${time}`, type, stage: 'pre', offAt: null,
             matched: c.totalMatched ?? null, lastPolled: 0, lastSaved: 0, lastKey: '' })
         } else {
           const r = this.races.get(c.marketId)!
@@ -118,7 +124,7 @@ export class RacingRecorder {
           if (c.totalMatched) r.matched = c.totalMatched
         }
         return {
-          market_id: c.marketId, sport: 'racing', market_type: 'WIN', event_id: c.event?.id ?? null, event: `${venue} ${time}`,
+          market_id: c.marketId, sport: 'racing', market_type: type, event_id: c.event?.id ?? null, event: `${venue} ${time}`,
           market_name: c.marketName, venue, country: c.event?.countryCode ?? null, race_type: c.description?.raceType ?? null,
           start_at: start, total_matched: c.totalMatched ?? null, updated_at: new Date(now).toISOString(),
           runners: (c.runners ?? []).map(r => ({ id: r.selectionId, name: r.runnerName, sort: r.sortPriority ?? null, ...runnerMeta(r.metadata) })),
@@ -134,7 +140,7 @@ export class RacingRecorder {
   // ---------------------------------------------------------------- total matched
   // The free delayed key leaves total matched out of the price data; the race list has it.
   async refreshMatched(now = Date.now()) {
-    const ids = [...this.races.values()].filter(r => r.stage === 'pre' && everyMs((r.start - now) / 60_000) !== null).map(r => r.id)
+    const ids = [...this.races.values()].filter(r => r.type === 'WIN' && r.stage === 'pre' && everyMs((r.start - now) / 60_000) !== null).map(r => r.id)
     for (let i = 0; i < ids.length; i += 100) {
       try {
         const cats = await this.bf.read<RawCat[]>('listMarketCatalogue', { filter: { marketIds: ids.slice(i, i + 100) }, maxResults: 100 })
@@ -152,7 +158,10 @@ export class RacingRecorder {
     const due = [...this.races.values()].filter(r => {
       if (r.stage !== 'pre') return false
       const every = everyMs((r.start - now) / 60_000)
-      return every !== null && now - r.lastPolled >= every - 250
+      if (every === null) return false
+      // Place markets: a third as often (at least every 15 s), and only in the last hour
+      if (r.type === 'PLACE') return r.start - now <= 60 * 60_000 && now - r.lastPolled >= Math.max(15_000, every * 3) - 250
+      return now - r.lastPolled >= every - 250
     })
     if (!due.length) return
     const at = new Date(now).toISOString()
@@ -174,20 +183,20 @@ export class RacingRecorder {
           if (b.inplay || b.status === 'CLOSED' || (b.status === 'SUSPENDED' && atOrAfterStart)) {
             r.stage = 'off'; r.offAt = now
             offs.push({ id: r.id, offAt: at })
-            this.hooks?.off(r.id, now)
+            if (r.type === 'WIN') this.hooks?.off(r.id, now)
             continue
           }
           if (b.status !== 'OPEN') continue                // e.g. suspended for a non-runner: keep watching
           const snap = toSnap(b, at)
           snap.matched = r.matched
-          try { this.hooks?.prices(r.id, r.name, r.start, now, snap.runners) } catch (e) { log.warn('Paper bot:', errText(e)) }
+          if (r.type === 'WIN') try { this.hooks?.prices(r.id, r.name, r.start, now, snap.runners) } catch (e) { log.warn('Paper bot:', errText(e)) }
           const key = JSON.stringify(snap.runners)
           if (key === r.lastKey && now - r.lastSaved < SAVE_UNCHANGED_EVERY_MS) continue
           r.lastKey = key; r.lastSaved = now
           snaps.push(snap)
         }
         // A race Betfair no longer returns has closed or been removed.
-        for (const r of chunk) if (!books.some(b => b.marketId === r.id) && now > r.start) { r.stage = 'off'; r.offAt ??= now; this.hooks?.off(r.id, now) }
+        for (const r of chunk) if (!books.some(b => b.marketId === r.id) && now > r.start) { r.stage = 'off'; r.offAt ??= now; if (r.type === 'WIN') this.hooks?.off(r.id, now) }
       } catch (e) {
         this.fail('Prices', e)
       }

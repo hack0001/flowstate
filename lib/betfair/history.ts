@@ -25,6 +25,7 @@ export type HistMarket = {
   start: string; off: string | null
   runners: [number, string][]            // [selectionId, name]
   win: number[]; rem: number[]
+  nw?: number                            // places paid (Place markets only)
   bsp: (number | null)[]                 // aligned with runners
   s: [number, (number | null)[], 1?][]   // [unix seconds, last traded price per runner, 1 if in play]
 }
@@ -45,7 +46,7 @@ export function raceTypeFromName(name?: string | null): string | null {
 
 type Def = {
   eventName?: string; venue?: string; countryCode?: string; name?: string; raceType?: string; marketType?: string
-  marketTime?: string; inPlay?: boolean; status?: string
+  marketTime?: string; inPlay?: boolean; status?: string; numberOfWinners?: number
   runners?: { id: number; name?: string; status?: string; sortPriority?: number; bsp?: number | string }[]
 }
 
@@ -63,6 +64,10 @@ export const SAMPLE: Record<BtSport, SamplePlan> = {
 // Correct Score has ~19 selections and is kept mainly for its result (the exact final score,
 // which the Dixon-Coles model learns from), so only a few prices before kick-off are kept.
 export const SAMPLE_CORRECT_SCORE: SamplePlan = { fromMin: 60, early: 30, fineMin: 0, fine: 60, inPlayEvery: 0, inPlayMax: 0 }
+
+// Racing Place markets are kept to compare with the Win market near the off: every 5 minutes
+// from an hour before, every minute for the last 10. About a fifth of a Win market's size.
+export const SAMPLE_PLACE: SamplePlan = { fromMin: 60, early: 5, fineMin: 10, fine: 1, inPlayEvery: 0, inPlayMax: 0 }
 
 // One Betfair Basic market file (already decompressed) → a compact summary, or null if unusable.
 export function parseMarketFile(text: string, planIn: SamplePlan = SAMPLE.racing): HistMarket | null {
@@ -90,6 +95,7 @@ export function parseMarketFile(text: string, planIn: SamplePlan = SAMPLE.racing
   }
   if (!id || !def?.runners?.length || !def.marketTime) return null
   if (def.marketType === 'CORRECT_SCORE') plan = SAMPLE_CORRECT_SCORE
+  if (def.marketType === 'PLACE') plan = SAMPLE_PLACE
   const runners = [...def.runners].sort((a, b) => (a.sortPriority ?? 99) - (b.sortPriority ?? 99))
   const idx = new Map(runners.map((r, i) => [r.id, i]))
   const start = new Date(def.marketTime).getTime()
@@ -118,6 +124,7 @@ export function parseMarketFile(text: string, planIn: SamplePlan = SAMPLE.racing
     runners: runners.map(r => [r.id, r.name ?? String(r.id)]),
     win: runners.filter(r => r.status === 'WINNER').map(r => r.id), rem: runners.filter(r => r.status === 'REMOVED').map(r => r.id),
     bsp: runners.map(r => num(r.bsp)), s,
+    ...(def.marketType === 'PLACE' && def.numberOfWinners ? { nw: def.numberOfWinners } : {}),
   }
 }
 

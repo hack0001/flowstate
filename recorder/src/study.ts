@@ -28,7 +28,7 @@ import { HISTORY_BUCKET, expandHistory, historyPath, type HistDay, type HistInde
 import { pickPath, OFF } from '../../lib/betfair/insights'
 import { ladderMid, tickDown, tickUp, ticksBetween } from '../../lib/betfair/ticks'
 import { footballBenter, overUnderBlend, racingBenter, selfTest, type Deps } from './benter'
-import { impliedSection } from './implied'
+import { horseImplied, impliedSection, placeRacesOf, racingPricePath, winVsPlace, type PlaceRace } from './implied'
 
 const C = 0.05                                      // commission on net winnings
 const REPORT_DIR = 'reports'
@@ -96,6 +96,8 @@ type Runner = {
   race: string; month: string; day: string; venue: string; rt: string; hcap: boolean; furlongs: number | null; n: number; hour: number
   px: (number | null)[]; rank: number[]; sp: number; p: number; won: boolean
   horse: string; t: number; spRank: number
+  e2: number | null; e3: number | null; last: number | null   // prices 2 and 3 hours before, and the last before the off
+  imp?: number | null                   // chance from implied ratings (earlier SPs only), set after loading
   h?: HorseHistory                      // the horse's earlier runs in the data (filled in after loading)
 }
 type HorseHistory = { runs: number; days: number; lastWon: boolean; lastFavLost: boolean; lastSp: number; lastMove: number | null; course: boolean; distDelta: number | null; typeChange: boolean }
@@ -136,7 +138,8 @@ function racingRunners(days: HistDay[]): Runner[] {
   for (const d of days) {
     const { markets, snaps } = expandHistory(d, 'racing')
     for (const m of markets) {
-      const path = pickPath(m, snaps.get(m.market_id) ?? [], R_OFFSETS, 180)
+      if (m.market_type !== 'WIN') continue           // Place markets are only for the Win-against-Place test
+      const path = pickPath(m, snaps.get(m.market_id) ?? [], [...R_OFFSETS, 7200, 10800], 180)
       const sps = m.runners.filter(r => !m.removed?.includes(r.id) && m.bsp[String(r.id)]).map(r => ({ id: r.id, sp: m.bsp[String(r.id)] }))
       if (sps.length < 3 || !m.winners?.length) continue
       const book = sps.reduce((a, r) => a + 1 / r.sp, 0)
@@ -152,7 +155,8 @@ function racingRunners(days: HistDay[]): Runner[] {
         const px = R_OFFSETS.map(o => priceAt(o, r.id)), rank = R_OFFSETS.map(o => ranks[o].get(r.id) ?? 99)
         rows.push({ race: m.market_id, month: m.start_at.slice(0, 7), day: '', venue: m.venue ?? m.event, rt: m.race_type ?? 'Unknown', hcap: /hcap|handicap/i.test(m.market_name ?? ''),
           furlongs: furlongs(m.market_name), n: sps.length, hour: start.getUTCHours(), px, rank, sp: r.sp, p: (1 / r.sp) / book, won: m.winners.includes(r.id),
-          horse: (m.runners.find(x => x.id === r.id)?.name ?? '').replace(/^\d+\.\s*/, '').toLowerCase(), t: start.getTime(), spRank: spRank.get(r.id) ?? 99 })
+          horse: (m.runners.find(x => x.id === r.id)?.name ?? '').replace(/^\d+\.\s*/, '').toLowerCase(), t: start.getTime(), spRank: spRank.get(r.id) ?? 99,
+          e2: priceAt(7200, r.id), e3: priceAt(10800, r.id), last: (() => { const x = path[OFF]?.runners.find(q => q[0] === r.id); return x ? (x[1] ?? x[5]) : null })() })
       }
     }
   }
@@ -277,7 +281,9 @@ async function main() {
   const signals = new Map<string, Ev[]>()
   const samples: Sample[] = []
   const favs: FavPath[] = []
-  const rdayCount = await forEachDay(store, 'racing', d => { for (const r of racingRunners([d])) runners.push(r); collectSignals([d], signals, samples, favs) })
+  const placeRaces: PlaceRace[] = []
+  const rdayCount = await forEachDay(store, 'racing', d => { for (const r of racingRunners([d])) runners.push(r); collectSignals([d], signals, samples, favs); placeRaces.push(...placeRacesOf(d)) })
+  horseImplied(runners)                 // each runner's chance from implied ratings (earlier SPs only)
   const rdays = { length: rdayCount }
   log.info(`Scout: ${rdayCount} racing days, ${runners.length} runners`)
   const months = Array.from(new Set(runners.map(r => r.month))).sort()
@@ -351,11 +357,14 @@ async function main() {
   L.push(...lab.lines)
   const pd = priceDiscovery(signals, cut)
   L.push(...pd.lines)
+  L.push(...volatilityRegimes(signals, cut))
   const fv = favouriteTrading(favs, cut)
   L.push(...fv.lines)
   // 8. Benter: a form model combined with the market price (and a known-answer test of the method first)
   const deps: Deps = { backBet, layBet, pBets: (b, t) => pBets(b as Bet[], t), hedge }
   try { L.push('', ...selfTest(deps)); L.push(...racingBenter(runners, cut, ri(1200), ri(3600), deps)) } catch (e) { log.warn('Benter racing skipped:', errText(e)); L.push('', '### 8. Benter model', '', `Skipped: ${errText(e)}`) }
+  try { L.push(...racingPricePath(runners, cut, ri(3600), deps)) } catch (e) { log.warn('Racing price path skipped:', errText(e)); L.push('', '### 10. Predicting the price (racing)', '', `Skipped: ${errText(e)}`) }
+  try { L.push(...winVsPlace(placeRaces, cut, deps)) } catch (e) { log.warn('Win against Place skipped:', errText(e)); L.push('', '### 11. Win against Place', '', `Skipped: ${errText(e)}`) }
 
   // ================================================================ football
   log.info('Scout: loading football history')
@@ -642,7 +651,7 @@ function collectSignals(days: HistDay[], groups: Map<string, Ev[]>, samples?: Sa
   for (const d of days) {
     const { markets, snaps } = expandHistory(d, 'racing')
     for (const m of markets) {
-      if (!m.off_at) continue
+      if (!m.off_at || m.market_type !== 'WIN') continue
       const off = Date.parse(m.off_at)
       const byMin = new Map<number, Map<number, number>>()
       for (const sn of snaps.get(m.market_id) ?? []) {
@@ -713,6 +722,43 @@ function collectSignals(days: HistDay[], groups: Map<string, Ev[]>, samples?: Sa
     }
   }
 
+}
+
+// Volatility regimes: the same trades, split by how busy the race's prices were in the 10 minutes
+// before the signal (known at the time, so no peeking). In options terms: does a trade only work
+// when volatility is high (overreactions to fade) or low (calm, where moves are information)?
+function volatilityRegimes(groups: Map<string, Ev[]>, cut: string): string[] {
+  const L: string[] = ['', '### 6b. Volatility regimes: which trade works in which market', '',
+    'Each trade split by how much the race\'s prices had been moving in the 10 minutes before the signal (ticks per minute across the top six, the same measure as the live volatility meter). Quiet, normal and volatile are thirds of all signals. A trade worth running should either work in every regime, or clearly in one: then you only run it when the meter says so. Later months only in the last column, as the honest check.', '']
+  const all = [...groups.values()].flat()
+  if (all.length < 1000) { L.push('Not enough signals yet.'); return L }
+  const vols = all.map(e => e.vol).sort((a, b) => a - b), v1 = vols[Math.floor(vols.length / 3)], v2 = vols[Math.floor(vols.length * 2 / 3)]
+  const regimes: [string, (e: Ev) => boolean][] = [[`Quiet (under ${v1.toFixed(1)})`, e => e.vol < v1], ['Normal', e => e.vol >= v1 && e.vol < v2], [`Volatile (${v2.toFixed(1)}+)`, e => e.vol >= v2]]
+  const trades: [string, string, 'back' | 'lay', number[]][] = [
+    ['3|15|drift', 'Fade a drifter (back it) after 15+ ticks in 3 min', 'back', [5, 10]],
+    ['3|8|drift', 'Fade a drifter (back it) after 8+ ticks in 3 min', 'back', [5, 10]],
+    ['3|8|drift', 'Follow a drifter (lay it) after 8+ ticks in 3 min', 'lay', [5, 10]],
+    ['3|15|steam', 'Fade a steamer (lay it) after 15+ ticks in 3 min', 'lay', [5, 10]],
+    ['3|8|steam', 'Follow a steamer (back it) after 8+ ticks in 3 min', 'back', [5, 10]],
+    ['3|8|favDrift', 'Favourite drifts: back the 2nd favourite', 'back', [5, 10]],
+    ['3|8|favSteam', 'Favourite steams: lay the 2nd favourite', 'lay', [5, 10]],
+  ]
+  const rows: (string | number)[][] = []
+  for (const [key, name, side, holds] of trades) {
+    const evs = groups.get(key) ?? []
+    for (const h of holds) {
+      const cell = (test: (e: Ev) => boolean, later = false) => {
+        const rs = evs.filter(e => test(e) && (!later || e.month >= cut)).map(e => { const x = e.exits[HOLDS.indexOf(h)]; return x ? hedge(side, e.entry, x) : null }).filter((v): v is number => v !== null)
+        if (rs.length < 30) return '–'
+        const t = tStat(rs)
+        return `${pct(avg(rs), 1)} (${rs.length.toLocaleString('en-GB')}${t > 2 ? ', t ' + t.toFixed(1) : ''})`
+      }
+      rows.push([`${name}, close after ${h} min`, ...regimes.map(([, f]) => cell(f)), regimes.map(([nm, f]) => `${nm.split(' ')[0]} ${cell(f, true).split(' (')[0]}`).join(' · ')])
+    }
+  }
+  L.push(table(['Trade', ...regimes.map(([nm]) => nm), `Later months (${cut} on)`], rows), '')
+  L.push('Return per £1 (trades; t shown when above 2). These use last traded prices; the recordings section checks the same trades on real back and lay prices.', '')
+  return L
 }
 
 function priceDiscovery(groups: Map<string, Ev[]>, cut: string): { lines: string[]; found: Found[] } {
@@ -1248,7 +1294,7 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
   const since = new Date(Date.now() - 120 * 86_400_000).toISOString()
   const markets: { market_id: string; start_at: string; off_at: string | null; runners: { id: number; name: string; jockey?: string | null }[] | null; winners: number[] | null; removed: number[] | null; bsp: Record<string, number> | null; archived_at: string | null }[] = []
   for (let i = 0; ; i += 1000) {
-    const { data, error } = await db.from('bf_markets').select('market_id, start_at, off_at, runners, winners, removed, bsp, archived_at').eq('sport', 'racing').not('status', 'is', null).not('off_at', 'is', null).gte('start_at', since).order('start_at').range(i, i + 999)
+    const { data, error } = await db.from('bf_markets').select('market_id, start_at, off_at, runners, winners, removed, bsp, archived_at').eq('sport', 'racing').eq('market_type', 'WIN').not('status', 'is', null).not('off_at', 'is', null).gte('start_at', since).order('start_at').range(i, i + 999)
     if (error) throw new Error(error.message)
     markets.push(...((data ?? []) as typeof markets))
     if (!data || data.length < 1000) break
@@ -1257,7 +1303,11 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
   // snapshots: from the database, or the day's archive file once moved there
   const byDay = new Map<string, typeof markets>()
   for (const m of markets) { const d = m.start_at.slice(0, 10); byDay.set(d, [...(byDay.get(d) ?? []), m]) }
-  type Mid = { mid: number; back: number | null; lay: number | null }
+  type Mid = { mid: number; back: number | null; lay: number | null; ltp: number | null }
+  // the drift-fade family that passed on history: move size × window × hold, plus small fields
+  const FADE_VARIANTS: { size: number; win: number; hold: number; small: boolean }[] = []
+  for (const size of [8, 15]) for (const win of [2, 3, 5]) for (const hold of [5, 10]) for (const small of [false, true]) FADE_VARIANTS.push({ size, win, hold, small })
+  const fadeV = FADE_VARIANTS.map(() => ({ real: [] as number[], ltp: [] as number[] }))
   const fade: { month: string; ret: number }[] = [], support: { group: string; jockey: string; ret: number; won: boolean }[] = []
   for (const [day, ms] of byDay) {
     const snaps = new Map<string, RecSnap[]>()
@@ -1281,7 +1331,7 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
         if (sn.inplay) continue
         const mins = Math.round((off - Date.parse(sn.at)) / 60_000)
         if (mins < 0 || mins > 75) continue
-        byMin.set(mins, new Map(sn.runners.map(r => [r[0], { mid: r[1] && r[3] ? ladderMid(r[1], r[3]) : (r[5] ?? 0), back: r[1], lay: r[3] }] as const).filter(([, v]) => v.mid > 1)))
+        byMin.set(mins, new Map(sn.runners.map(r => [r[0], { mid: r[1] && r[3] ? ladderMid(r[1], r[3]) : (r[5] ?? 0), back: r[1], lay: r[3], ltp: r[5] }] as const).filter(([, v]) => v.mid > 1)))
       }
       const atOff = byMin.get(0) ?? byMin.get(1)
       if (!atOff) continue
@@ -1301,6 +1351,27 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
           fade.push({ month: m.start_at.slice(0, 7), ret: g > 0 ? g * (1 - C) : g })
         }
       }
+      // the whole family: each variant on real fills (best back in, best lay out) and on last traded
+      // prices the way the history does it (in at the price, out one tick worse). If only the second
+      // makes money, the history result came from prices bouncing between the back and lay sides.
+      const fieldSize = atOff.size
+      FADE_VARIANTS.forEach((v, vi) => {
+        if (v.small && fieldSize > 7) return
+        const usedV = new Set<number>()
+        for (let t = 60; t >= v.hold + 1; t--) {
+          const now = byMin.get(t), before = byMin.get(t + v.win), next = byMin.get(t - 1)
+          if (!now || !before || !next) continue
+          for (const [id, cur] of [...now.entries()].sort((a, b) => a[1].mid - b[1].mid).slice(0, 6)) {
+            const was = before.get(id), nx = next.get(id)
+            if (usedV.has(id) || !was || !nx) continue
+            if (ticksBetween(was.mid, cur.mid) < v.size || ticksBetween(was.mid, nx.mid) < v.size) continue
+            usedV.add(id)
+            const out = (byMin.get(t - 1 - v.hold) ?? atOff).get(id)
+            if (nx.back && out?.lay) { const g = nx.back / out.lay - 1; fadeV[vi].real.push(g > 0 ? g * (1 - C) : g) }
+            if (nx.ltp && out?.ltp) fadeV[vi].ltp.push(hedge('back', nx.ltp, out.ltp))
+          }
+        }
+      })
       // jockey plus market support: did the horse shorten or drift (midpoint) in the last 5 minutes? Back at SP.
       const five = byMin.get(5)
       if (five && m.bsp && m.winners) for (const r of m.runners ?? []) {
@@ -1317,6 +1388,11 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
   const fr = fade.map(f => f.ret)
   L.push('**Fade-drift on your recordings** (the scout\'s best history system, checked on prices you could really take):', '',
     fr.length ? `${fr.length} trades, return per £1 ${pct(avg(fr), 2)}, won ${Math.round(fr.filter(x => x > 0).length / fr.length * 100)}%, p ${pfmt(pOf(tStat(fr)))}.${fr.length < 100 ? ' Too few trades to judge yet.' : ''}` : 'No signals yet.', '')
+  const vrows = FADE_VARIANTS.map((v, i) => ({ v, ...fadeV[i] })).filter(x => x.real.length >= 10)
+  L.push('**The whole drift-fade family on real prices** (back a horse that drifted this far this fast, still out a minute later; close after the hold). Real fills: in at the best back on offer, out at the best lay. Last traded: the same trades priced the way the history does. If a variant pays on last traded prices but not on real fills, the history result was the price bouncing between the back and lay sides, not a real edge.', '',
+    vrows.length ? table(['Variant', 'Trades', 'Real fills: return', 'p', 'Last traded: return', 'Gap'], vrows.map(x => [
+      `${x.v.size}+ ticks in ${x.v.win} min, close after ${x.v.hold} min${x.v.small ? ', 2 to 7 runners' : ''}`, x.real.length, pct(avg(x.real), 2), x.real.length > 2 ? pfmt(pOf(tStat(x.real))) : '–',
+      x.ltp.length ? pct(avg(x.ltp), 2) : '–', x.ltp.length ? pct(avg(x.real) - avg(x.ltp), 2) : '–'])) : 'No signals yet.', '')
   const groups = ['Shortened 5%+ in the last 5 min', 'Steady', 'Drifted 5%+ in the last 5 min']
   L.push('**Market support in the last 5 minutes** (back at Betfair SP):', '', table(['Group', 'Runners', 'Won', 'Return at SP', 'p'], groups.map(g => {
     const xs = support.filter(x => x.group === g).map(x => x.ret)

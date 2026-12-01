@@ -14,7 +14,10 @@
 //
 // Reads only. Places no bets.
 
-import { betRows, blendReport, cols, fit, gainTest, llEach, standardise, variableTable, type BlendItem, type Deps, type Group } from './benter'
+import { betRows, blendReport, cols, fit, fitLogistic, gainTest, ll1, llEach, predLogistic, standardise, variableTable, type BlendItem, type Deps, type Group, type LRow } from './benter'
+import { expandHistory, type HistDay } from '../../lib/betfair/history'
+import { pickPath, OFF } from '../../lib/betfair/insights'
+import { tickDown, tickUp } from '../../lib/betfair/ticks'
 
 export type IMatch = {
   t: number; month: string; country: string; home: string; away: string; dc?: Record<string, number>
@@ -225,5 +228,192 @@ export function impliedSection(matches: IMatch[], cut: string, d: Deps): string[
   L.push(...pricePrediction(preds, cut, d))
   const pm = new Map<IMatch, Pred>(preds.map(p => [p.m, p]))
   L.push(...impliedVsFundamental(ms, pm, cut))
+  return L
+}
+
+// ================================================================== racing
+
+// ------------------------------------------------------------------ implied horse ratings
+// Each horse's strength is backed out of the Starting Prices of its earlier races: after each race,
+// every runner's rating moves towards what its SP implied, relative to the others in that race.
+// Because a rating only means something against the rest of a field, horses who have met better
+// or worse fields carry that through. Today's forecast uses earlier races only.
+export type RRow = { race: string; month: string; t: number; horse: string; n: number; rt: string; p: number; won: boolean
+  e2: number | null; px: (number | null)[]; last: number | null; imp?: number | null }
+const ETA_H = 0.5
+
+export function horseImplied(rows: RRow[]) {
+  const byRace = new Map<string, RRow[]>()
+  for (const r of rows) { const a = byRace.get(r.race); if (a) a.push(r); else byRace.set(r.race, [r]) }
+  const races = [...byRace.values()].sort((a, b) => a[0].t - b[0].t)
+  const rating = new Map<string, number>()
+  for (const rs of races) {
+    const known = rs.filter(r => rating.has(r.horse))
+    const avgR = known.length ? known.reduce((a, r) => a + rating.get(r.horse)!, 0) / known.length : 0
+    const cur = rs.map(r => rating.get(r.horse) ?? avgR)
+    const mx = Math.max(...cur), ex = cur.map(v => Math.exp(v - mx)), z = ex.reduce((a, b) => a + b, 0)
+    // a forecast only when most of the field has run before
+    const ok = rs.length >= 4 && known.length >= 0.6 * rs.length
+    rs.forEach((r, i) => { r.imp = ok && rating.has(r.horse) ? ex[i] / z : null })
+    // update: move each rating towards its SP (new horses jump straight there)
+    const lz = Math.log(z) + mx
+    rs.forEach((r, i) => {
+      const err = Math.log(Math.max(1e-4, r.p)) - (cur[i] - lz)
+      rating.set(r.horse, cur[i] + (rating.has(r.horse) ? ETA_H : 1) * err)
+    })
+  }
+}
+
+// ------------------------------------------------------------------ racing price path
+export function racingPricePath(rows: RRow[], cut: string, i60: number, d: Deps): string[] {
+  const L: string[] = ['', '### 10. Predicting the price, not the result (racing): implied horse ratings', '',
+    'Each horse\'s strength is backed out of the Starting Prices of its earlier races, relative to the fields it met (no results used, only prices). That forecasts each runner\'s chance in today\'s race before the market forms. The test: when the price 2 hours or 60 minutes before the off disagrees with the forecast, does it move towards it by the off? If so, back the horses the forecast likes early and lay them at the off (or the reverse).', '']
+  const byRace = new Map<string, RRow[]>()
+  for (const r of rows) { const a = byRace.get(r.race); if (a) a.push(r); else byRace.set(r.race, [r]) }
+  type P = { month: string; g: number; move: number; e: number; c: number }
+  for (const [label, at] of [['2 hours before', (r: RRow) => r.e2], ['60 minutes before', (r: RRow) => r.px[i60]]] as const) {
+    const ps: P[] = []
+    for (const rs of byRace.values()) {
+      if (rs.some(r => r.imp == null) || rs.filter(r => at(r) && r.last).length < rs.length * 0.8) continue
+      const be = rs.reduce((a, r) => a + (at(r) ? 1 / at(r)! : 0), 0), bc = rs.reduce((a, r) => a + (r.last ? 1 / r.last : 0), 0)
+      for (const r of rs) {
+        const e = at(r), c = r.last
+        if (!e || !c || e < 1.5 || e > 30 || c > 50) continue
+        const pe = (1 / e) / be, pc = (1 / c) / bc
+        ps.push({ month: r.month, g: Math.log(r.imp!) - Math.log(pe), move: Math.log(pc) - Math.log(pe), e, c })
+      }
+    }
+    if (ps.length < 3000) { L.push(`**${label}:** not enough races yet where most of the field has run before (${ps.length} runners).`, ''); continue }
+    const sxx = ps.reduce((a, p) => a + p.g * p.g, 0), b = ps.reduce((a, p) => a + p.g * p.move, 0) / sxx
+    const later = ps.filter(p => p.month >= cut), lx = later.reduce((a, p) => a + p.g * p.g, 0), lb = lx ? later.reduce((a, p) => a + p.g * p.move, 0) / lx : 0
+    const res = later.map(p => p.move - lb * p.g), se = Math.sqrt(res.reduce((a, v) => a + v * v, 0) / Math.max(1, later.length - 1) / Math.max(1e-12, lx))
+    L.push(`**${label}:** ${ps.length.toLocaleString('en-GB')} runners priced 1.5 to 30. Share of the gap that closes by the off: **${Math.round(b * 100)}%** (later months ${Math.round(lb * 100)}%, p ${pfmt(1 - normCdf(se ? lb / se : 0))}).`, '')
+    const bands: [number, number, string][] = [[-9, -0.7, 'forecast much bigger than the price'], [-0.7, -0.3, 'a little bigger'], [-0.3, 0.3, 'agree'], [0.3, 0.7, 'a little shorter'], [0.7, 9, 'forecast much shorter than the price']]
+    const rowsB: (string | number)[][] = []
+    for (const [lo, hi, nm] of bands) {
+      const xs = ps.filter(p => p.g >= lo && p.g < hi)
+      if (xs.length < 100) continue
+      const toward = xs.filter(p => Math.sign(p.move) === Math.sign(p.g) && p.move !== 0).length
+      rowsB.push([nm, xs.length.toLocaleString('en-GB'), fx(mean(xs.map(p => p.g)), 2), fx(mean(xs.map(p => p.move)), 3), lo < -0.3 || hi > 0.3 ? `${Math.round(toward / xs.length * 100)}%` : '–'])
+    }
+    L.push(table(['Forecast vs the price', 'Runners', 'Average gap (log chance)', 'Average move to the off', 'Moved towards the forecast'], rowsB), '')
+    const trows: (string | number)[][] = []
+    for (const thr of [0.3, 0.5, 0.8]) {
+      const back = ps.filter(p => p.g >= thr).map(p => ({ month: p.month, value: 0, actual: d.hedge('back', p.e, p.c) }))
+      const lay = ps.filter(p => p.g <= -thr).map(p => ({ month: p.month, value: 0, actual: d.hedge('lay', p.e, p.c) }))
+      trows.push(betRows(d, `Forecast ${thr}+ shorter: back ${label}, lay at the off`, back), betRows(d, `Forecast ${thr}+ bigger: lay ${label}, back at the off`, lay))
+      trows.push(betRows(d, `… the same back trade, later months only (${cut} on)`, back.filter(b => b.month >= cut)))
+    }
+    L.push(table(['Rule', 'Trades', 'Return', 'p', 'Months up'], trows), '')
+  }
+  return L
+}
+
+// ------------------------------------------------------------------ Win against Place
+// The Win market implies each horse's chance of finishing in the places. The textbook way is the
+// Harville formula (if the favourite wins, the rest share 2nd place in proportion to their win
+// chances); Benter found it overrates favourites for 2nd and 3rd, and damped it with powers 0.81
+// and 0.65. Both are compared with the Place market itself.
+export type PlaceRace = { month: string; rt: string; n: number; nw: number; pw: number[]; px: number[]; placed: boolean[] }
+
+export function placeRacesOf(d: HistDay): PlaceRace[] {
+  const { markets, snaps } = expandHistory(d, 'racing')
+  const nwOf = new Map(d.markets.map(m => [m.id, m.nw]))
+  const win = new Map<string, typeof markets[number]>()
+  for (const m of markets) if (m.market_type === 'WIN') win.set(`${m.event}|${m.start_at}`, m)
+  const out: PlaceRace[] = []
+  for (const pm of markets) {
+    if (pm.market_type !== 'PLACE' || !pm.winners?.length) continue
+    const wm = win.get(`${pm.event}|${pm.start_at}`)
+    if (!wm || !wm.winners?.length) continue
+    const nw = nwOf.get(pm.market_id) ?? pm.winners.length
+    const wp = pickPath(wm, snaps.get(wm.market_id) ?? [], [300], 120), pp = pickPath(pm, snaps.get(pm.market_id) ?? [], [300], 120)
+    const w5 = wp['300'] ?? wp[OFF], p5 = pp['300'] ?? pp[OFF]
+    if (!w5 || !p5) continue
+    const ids = wm.runners.map(r => r.id).filter(id => !wm.removed?.includes(id) && !pm.removed?.includes(id))
+    const wpx = ids.map(id => { const x = w5.runners.find(q => q[0] === id); return x ? (x[1] ?? x[5]) : null })
+    const ppx = ids.map(id => { const x = p5.runners.find(q => q[0] === id); return x ? (x[1] ?? x[5]) : null })
+    if (ids.length < 5 || nw < 2 || nw > 3 || wpx.some(v => !v) || ppx.filter(v => v).length < ids.length * 0.8) continue
+    const bw = wpx.reduce((a: number, v) => a + 1 / v!, 0)
+    const worst = Math.max(...ppx.filter((v): v is number => !!v)) * 1.5
+    out.push({ month: pm.start_at.slice(0, 7), rt: pm.race_type ?? 'Unknown', n: ids.length, nw, pw: wpx.map(v => (1 / v!) / bw), px: ppx.map(v => v ?? worst), placed: ids.map(id => pm.winners!.includes(id)) })
+  }
+  return out
+}
+
+// Chance of each horse finishing in the first nw (2 or 3), Harville with damping powers g2, g3
+export function harvillePlace(p: number[], nw: number, g2 = 1, g3 = 1): number[] {
+  const n = p.length
+  const pow = (g: number) => { const s = p.map(v => Math.pow(v, g)), z = s.reduce((a, b) => a + b, 0); return s.map(v => v / z) }
+  const s2 = pow(g2), s3 = pow(g3)
+  const out = [...p]
+  for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) {
+    if (b === a) continue
+    const pab = p[a] * s2[b] / (1 - s2[a])
+    out[b] += pab
+    if (nw >= 3) { const rest = 1 - s3[a] - s3[b]; if (rest > 1e-9) for (let c = 0; c < n; c++) if (c !== a && c !== b) out[c] += pab * s3[c] / rest }
+  }
+  return out.map(v => Math.min(0.995, v))
+}
+
+export function winVsPlace(races: PlaceRace[], cut: string, d: Deps): string[] {
+  const L: string[] = ['', '### 11. Win market against Place market', '',
+    'The Win market implies each horse\'s chance of placing. Two ways of working it out: Harville (if one horse wins, the others share second place in proportion to their win chances) and Benter\'s version, which damps the favourites for 2nd and 3rd (powers 0.81 and 0.65) because Harville is known to overrate them. Both are compared with the Place market, 5 minutes before the off, in races paying 2 or 3 places. If the Place market is the sloppier one, backing or laying places where it\'s out of line with the Win market should pay.', '']
+  if (races.length < 1500) { L.push(`Needs Place markets: ${races.length} races with both markets so far. Import them with: sudo bash /opt/flowstate/recorder/deploy/history.sh 2025-11-01 2026-10-31 racing --only=PLACE`, ''); return L }
+  type H = { month: string; pm: number; ph: number; pb: number; placed: boolean; px: number; fav: boolean }
+  const hs: H[] = []
+  for (const r of races) {
+    const ph = harvillePlace(r.pw, r.nw), pb = harvillePlace(r.pw, r.nw, 0.81, 0.65)
+    const bk = r.px.reduce((a, v) => a + 1 / v, 0)
+    const favIdx = r.pw.indexOf(Math.max(...r.pw))
+    r.px.forEach((px, i) => {
+      if (px < 1.05 || px > 30) return
+      hs.push({ month: r.month, pm: clamp((1 / px) / bk * r.nw), ph: clamp(ph[i]), pb: clamp(pb[i]), placed: r.placed[i], px, fav: i === favIdx })
+    })
+  }
+  const months = Array.from(new Set(hs.map(h => h.month))).sort()
+  L.push(`${races.length.toLocaleString('en-GB')} races, ${hs.length.toLocaleString('en-GB')} runners (${months[0]} to ${months[months.length - 1]}).`, '')
+  // forecast quality: log loss of each, on every runner (nothing fitted)
+  const lossOf = (f: (h: H) => number) => -mean(hs.map(h => ll1(f(h), h.placed ? 1 : 0)))
+  const favs = hs.filter(h => h.fav)
+  L.push(table(['Forecast of placing', 'Log loss (lower is better)', 'Favourites: says', 'Favourites: actually placed'], [
+    ['The Place market', fx(lossOf(h => h.pm), 4), pct(mean(favs.map(h => h.pm))).replace('+', ''), pct(mean(favs.map(h => h.placed ? 1 : 0))).replace('+', '')],
+    ['Win market through Harville', fx(lossOf(h => h.ph), 4), pct(mean(favs.map(h => h.ph))).replace('+', ''), '″'],
+    ['Win market through Benter\'s damped Harville', fx(lossOf(h => h.pb), 4), pct(mean(favs.map(h => h.pb))).replace('+', ''), '″'],
+  ]), '')
+  // disagreement bands (Benter version vs Place market)
+  const bands: [number, number, string][] = [[-1, -0.08, '8+ points below'], [-0.08, -0.03, '3 to 8 below'], [-0.03, 0.03, 'within 3'], [0.03, 0.08, '3 to 8 above'], [0.08, 1, '8+ above']]
+  const drows: (string | number)[][] = []
+  for (const [lo, hi, nm] of bands) {
+    const xs = hs.filter(h => h.pb - h.pm >= lo && h.pb - h.pm < hi)
+    if (xs.length < 50) continue
+    const bets = lo >= 0.03 ? xs.map(h => d.backBet(h.month, tickDown(h.px), h.pm, h.placed)) : hi <= -0.03 ? xs.map(h => d.layBet(h.month, tickUp(h.px), h.pm, h.placed)) : []
+    const t = bets.length > 2 ? (() => { const a = bets.map(b => b.actual), m = mean(a), sd = Math.sqrt(a.reduce((x, v) => x + (v - m) ** 2, 0) / (a.length - 1)); return sd ? m / (sd / Math.sqrt(a.length)) : 0 })() : 0
+    drows.push([nm, xs.length.toLocaleString('en-GB'), pct(mean(xs.map(h => h.pm))).replace('+', ''), pct(mean(xs.map(h => h.pb))).replace('+', ''), pct(mean(xs.map(h => h.placed ? 1 : 0))).replace('+', ''),
+      bets.length ? `${lo >= 0 ? 'Back' : 'Lay'} the place ${pct(mean(bets.map(b => b.actual)))}` : '–', bets.length ? pfmt(d.pBets(bets, t)) : '–'])
+  }
+  L.push('', '**Where the Win market (damped Harville) disagrees with the Place market.** Return: back the place where the Win market says it\'s more likely, lay it where it says less, one tick worse, after commission (lay returns per £1 of the backer\'s stake).', '',
+    table(['Win market vs Place market', 'Runners', 'Place market says', 'Win market says', 'Actually placed', 'Return', 'p'], drows), '')
+  // blend: logit(place) = logit(Place market) + α + β × (logit(Win-implied) − logit(Place market)), fitted before the cut, judged after
+  const rowOf = (h: H): LRow => ({ x: [1, logit(h.pb) - logit(h.pm)], off: logit(h.pm), y: h.placed ? 1 : 0 })
+  const tr = hs.filter(h => h.month < cut), te = hs.filter(h => h.month >= cut)
+  if (tr.length > 3000 && te.length > 1000) {
+    const f = fitLogistic(tr.map(rowOf), 2)
+    const base = te.map(h => ll1(h.pm, h.placed ? 1 : 0)), blend = te.map(h => ll1(predLogistic(rowOf(h), f.beta), h.placed ? 1 : 0))
+    const g = gainTest(Float64Array.from(base), Float64Array.from(blend))
+    L.push(`**β = ${fx(f.beta[1], 3)} ± ${fx(f.se[1], 3)}** (fitted before ${cut}): ${f.beta[1] - 2 * f.se[1] > 0 ? `the Win market carries information the Place market misses; the best forecast moves about ${Math.round(f.beta[1] * 100)}% of the way from the Place price towards the Win market's view` : 'no sign the Win market knows more than the Place market'}. On ${cut} onwards that blend is ${g.perRace > 0 ? 'better' : 'not better'} than the Place market by ${fx(g.perRace * 1000, 2)} per 1,000 runners, p ${pfmt(g.p)}.`, '')
+    const brows: (string | number)[][] = []
+    for (const thr of [0.02, 0.05, 0.1]) {
+      const back: ReturnType<Deps['backBet']>[] = [], lay: ReturnType<Deps['layBet']>[] = []
+      for (const h of te) {
+        const p = predLogistic(rowOf(h), f.beta), B = tickDown(h.px), Lp = tickUp(h.px)
+        if (p * (B - 1) * 0.95 - (1 - p) >= thr) back.push(d.backBet(h.month, B, h.pm, h.placed))
+        else if ((1 - p) * 0.95 - p * (Lp - 1) >= thr) lay.push(d.layBet(h.month, Lp, h.pm, h.placed))
+      }
+      brows.push(betRows(d, `Back the place where the blend's edge is ${thr * 100}%+`, back), betRows(d, `Lay the place where the blend's edge is ${thr * 100}%+`, lay))
+    }
+    L.push(`**Betting the blend on ${cut} onwards** (Place price 5 minutes before the off, one tick worse, after commission):`, '', table(['Rule', 'Bets', 'ROI', 'p', 'Months up'], brows), '')
+  }
+  L.push('These use last traded prices. The recorder now saves Place markets with real back and lay prices too, so this can be rechecked on prices you could actually take.', '')
   return L
 }

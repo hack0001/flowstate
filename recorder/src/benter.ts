@@ -232,7 +232,7 @@ function calibration(test: Group[], pModel: Float64Array[], pMkt: Float64Array[]
 
 // ------------------------------------------------------------------ racing
 export type RRunner = {
-  race: string; month: string; t: number; px: (number | null)[]; sp: number; p: number; won: boolean
+  race: string; month: string; t: number; px: (number | null)[]; sp: number; p: number; won: boolean; imp?: number | null
   h?: { runs: number; days: number; lastWon: boolean; lastFavLost: boolean; lastSp: number; lastMove: number | null; course: boolean; distDelta: number | null; typeChange: boolean }
 }
 
@@ -242,7 +242,7 @@ export function racingBenter(runners: RRunner[], cut: string, i20: number, i60: 
   // features: 0 log market chance at 20 min (the price), 1 today's move 60→20 min, 2 today's price vs last SP,
   // then fundamentals (known before the day): 3.. below
   const FUND = ['First run in the data', 'Days since last run', 'Won last time', 'Beaten favourite last time', 'Chance at last SP', 'Steamed (+) or drifted (−) last time', 'Run at this course before', 'Up 2f+ in distance', 'Down 2f+ in distance', 'Switching race type', 'Number of earlier runs']
-  const k = 3 + FUND.length
+  const k = 3 + FUND.length + 1          // the last column: implied rating from earlier SPs, against today's price
   const byRace = new Map<string, RRunner[]>()
   for (const r of runners) if (r.h) { const a = byRace.get(r.race); if (a) a.push(r); else byRace.set(r.race, [r]) }
   type Meta = { rs: RRunner[]; pm: Float64Array; px: number[] }
@@ -269,6 +269,7 @@ export function racingBenter(runners: RRunner[], cut: string, i20: number, i60: 
       const f = [first ? 1 : 0, first ? allDays : Math.log1p(h.days), h.lastWon ? 1 : 0, h.lastFavLost ? 1 : 0, first || !h.lastSp ? allLast : Math.log(1 / h.lastSp),
         h.lastMove ?? 0, h.course ? 1 : 0, (h.distDelta ?? 0) >= 2 ? 1 : 0, (h.distDelta ?? 0) <= -2 ? 1 : 0, !first && h.typeChange ? 1 : 0, Math.log1p(h.runs)]
       f.forEach((v, j) => { X[o + 3 + j] = v })
+      X[o + k - 1] = r.imp ? Math.log(r.imp) - Math.log(pm[i]) : 0
     })
     groups.push({ month: rs[0].month, n: rs.length, X, win: rs.findIndex(r => r.won) })
     meta.push({ rs, pm, px })
@@ -306,7 +307,7 @@ export function racingBenter(runners: RRunner[], cut: string, i20: number, i60: 
 
   // 2. each variable against the price alone
   L.push('', '**Does each variable add anything to the price?** Price + that one variable, against price alone, on the later months:', '')
-  const vars: Var[] = [{ name: "Today's move 60→20 min (market)", col: 1 }, { name: "Today's price vs last SP (market)", col: 2 }, ...FUND.map((nm, j) => ({ name: nm, col: 3 + j }))]
+  const vars: Var[] = [{ name: "Today's move 60→20 min (market)", col: 1 }, { name: "Today's price vs last SP (market)", col: 2 }, { name: 'Implied rating from earlier SPs, vs the price (market)', col: k - 1 }, ...FUND.map((nm, j) => ({ name: nm, col: 3 + j }))]
   L.push(table(['Variable', 'Weight (z)', 'Gain per 1,000 races', 'p', 'Verdict'], variableTable(train, test, k, [0], vars, mktTest)), '')
   L.push('Weight: + means runners with more of it win more often than their price says, − less often. The z is from the earlier months; the gain and p are on the later months only. A variable only gets ✓ when both agree (z of 2+ on the earlier months and p below 0.05 on the later ones), so one lucky half can\'t pass it.', '')
 
@@ -445,8 +446,8 @@ export type OUMatch = { t: number; month: string; dc?: Record<string, number>; s
 
 const logit = (p: number) => Math.log(p / (1 - p))
 const sig = (z: number) => 1 / (1 + Math.exp(-z))
-type LRow = { x: number[]; off: number; y: number }
-function fitLogistic(rows: LRow[], k: number, ridge = 1): { beta: Float64Array; se: Float64Array } {
+export type LRow = { x: number[]; off: number; y: number }
+export function fitLogistic(rows: LRow[], k: number, ridge = 1): { beta: Float64Array; se: Float64Array } {
   let beta = new Float64Array(k)
   let H = new Float64Array(k * k)
   for (let it = 0; it < 30; it++) {
@@ -466,8 +467,8 @@ function fitLogistic(rows: LRow[], k: number, ridge = 1): { beta: Float64Array; 
   for (let j = 0; j < k; j++) { const e = new Float64Array(k); e[j] = 1; se[j] = Math.sqrt(Math.max(0, solve(H, e, k)[j])) }
   return { beta, se }
 }
-const predLogistic = (r: LRow, beta: Float64Array) => { let z = r.off; for (let j = 0; j < beta.length; j++) z += r.x[j] * beta[j]; return sig(z) }
-const ll1 = (p: number, y: number) => Math.log(Math.max(1e-12, y ? p : 1 - p))
+export const predLogistic = (r: LRow, beta: Float64Array) => { let z = r.off; for (let j = 0; j < beta.length; j++) z += r.x[j] * beta[j]; return sig(z) }
+export const ll1 = (p: number, y: number) => Math.log(Math.max(1e-12, y ? p : 1 - p))
 
 export function overUnderBlend(matches: OUMatch[], d: Deps): string[] {
   const L: string[] = ['', '### Over 2.5: the market plus the score model (does the model\'s disagreement add value?)', '']

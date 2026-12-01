@@ -105,10 +105,12 @@ It runs in the background, one sport after another, at the same 8 requests a sec
 
 | Sport | Markets | Kept |
 |---|---|---|
-| Racing | GB and IE Win | every 5 minutes from 3 hours out, every minute in the last 75 |
+| Racing | GB and IE Win, and Place | Win: every 5 minutes from 3 hours out, every minute in the last 75. Place: every 5 minutes from an hour out, every minute in the last 10 (about a fifth of the size) |
 | Football | Match Odds, Over/Under 2.5, Both Teams to Score, in England/Scotland (GB), Spain, Italy, Germany, France, Netherlands, Portugal | every 5 minutes from 3 hours out, every minute in the last hour and in play (up to 150 minutes) |
 | Tennis | singles Match Odds | every 5 minutes from 2 hours out, every minute in the last 30, every 2 minutes in play |
 | Golf | tournament Winner | hourly from 3 days out and through the tournament |
+
+**Place markets for days already imported:** `sudo bash /opt/flowstate/recorder/deploy/history.sh 2025-11-01 2026-10-31 racing --only=PLACE` adds just the Place markets. They feed the scout's Win-against-Place test only; every other racing analysis, list and backtest uses Win markets. The live recorder saves Place markets too (a third as often as Win, in the last hour), for the same test on real back and lay prices.
 
 **Storage:** Betfair's files are read on the server and thrown away; only the sample above is kept, as one gzipped file per sport per day (`betfair-history/<sport>/YYYY-MM-DD.json.gz`). Expect roughly 100 to 150 MB a year for all four sports (racing alone 20 to 40 MB), within Supabase's free 1 GB of file storage, and nothing in the database. The download itself is free on Lightsail (incoming data isn't charged).
 

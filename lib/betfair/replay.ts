@@ -74,7 +74,7 @@ export type RacingReplay = {
 }
 
 export async function replayRacing(markets: MarketRow[], snaps: SnapRow[]): Promise<RacingReplay> {
-  const racing = markets.filter(m => m.sport === 'racing')
+  const racing = markets.filter(m => m.sport === 'racing' && m.market_type === 'WIN')
   const ids = new Set(racing.map(m => m.market_id))
   const rs = snaps.filter(s => ids.has(s.market_id))
   const state = freshState()
