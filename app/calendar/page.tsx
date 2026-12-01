@@ -1,5 +1,5 @@
 'use client'
-import { useState, useEffect, useCallback, Suspense } from 'react'
+import { useState, useEffect, useCallback, useRef, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { ArrowLeft, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Plus, Trash2, Zap, Sun, X, RefreshCw, Bell, Settings2, Sparkles, ZoomIn, ZoomOut } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
@@ -7,7 +7,7 @@ import { generateDailyPlan, getDailyPlanSettings, saveDailyPlanSettings, getDail
 import { type Reminder, type ReminderRecurrence, reminderOccursOn, describeRecurrence } from '@/lib/reminders'
 
 import { C } from '@/lib/theme'
-import { GEvent, MONTHS, DAY_ABBR, Task, HoverTip, OrgMove, OverdueMove, HabitBlock, TYPE_LIMITS, getMondayOfWeek, centeredStart, addDays, toDateStr, rescheduleOptions, fmtWeekRange, TL_START_MIN, TL_END_MIN, TL_SNAP_MIN, TL_ZOOM_LEVELS, TL_DEFAULT_ZOOM_IDX, TL_DEFAULT_DURATION, minutesToHHMM, hhmmToMinutes, parseTimeLabel, TLBlock, autoPlaceTasks, buildOrganisePlan } from '@/lib/calendarUtils'
+import { GEvent, MONTHS, DAY_ABBR, Task, HoverTip, OrgMove, OverdueMove, HabitBlock, TYPE_LIMITS, getMondayOfWeek, centeredStart, addDays, toDateStr, rescheduleOptions, fmtWeekRange, TL_START_MIN, TL_FOCUS_MIN, TL_END_MIN, TL_SNAP_MIN, TL_ZOOM_LEVELS, TL_DEFAULT_ZOOM_IDX, TL_DEFAULT_DURATION, minutesToHHMM, hhmmToMinutes, parseTimeLabel, TLBlock, autoPlaceTasks, buildOrganisePlan } from '@/lib/calendarUtils'
 import { TaskCard } from '@/components/calendar/TaskCard'
 import { TimelineBlock } from '@/components/calendar/TimelineBlock'
 import { TimelineDay } from '@/components/calendar/TimelineDay'
@@ -207,6 +207,14 @@ function CalendarPageInner() {
       .catch(() => { if (!cancelled) setGcalErr('Google Calendar unavailable') })
     return () => { cancelled = true }
   }, [gcalRange, gcalOn, gcalKey])
+
+  // Open the timeline scrolled to 06:00 (the grid itself starts at 01:00 so early events are reachable by scrolling up).
+  const tlScrollRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const el = tlScrollRef.current
+    if (el) el.scrollTop = (TL_FOCUS_MIN - TL_START_MIN) * tlPxPerMin
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [weekStart, viewDays, calTab, loading])
 
   // ---- Calendar layers (read-only, each switchable): Liverpool, UK + Christian holidays, birthdays, other Google calendars ----
   type LayerInfo = { id: string; name: string; color: string }
@@ -1240,7 +1248,7 @@ function CalendarPageInner() {
             })}
           </div>
           ) : (
-          <div style={{ flex:1, display:'flex', overflow:'auto', padding:'0.75rem', gap:'0.5rem', alignItems:'flex-start' }}>
+          <div ref={tlScrollRef} style={{ flex:1, display:'flex', overflow:'auto', padding:'0.75rem', gap:'0.5rem', alignItems:'flex-start' }}>
             {weekDates.map(date => {
               const tasks = weekTasks[date] ?? []
               const dow = new Date(date+'T12:00:00').getDay()

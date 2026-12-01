@@ -61,9 +61,11 @@ export function TimelineDay({
   const anytimeHabits = habits.filter(h => parseTimeLabel(h.timeLabel) === null)
   const habitBlocks: TLBlock[] = timedHabits.map(({ h, min }) => ({ id:'h-'+h.id, kind:'habit', title:(h.emoji?h.emoji+' ':'')+h.title, color:h.color, start:min, duration:h.durationMin ?? 30, timed:true, habit:h }))
 
-  const gcalTimed = gcal.filter(g => !g.allDay && g.startMin !== null)
+  // Google sometimes stores an "all day" event as 00:00-23:59 -- treat those as all-day too, so they sit in the top strip.
+  const isAllDay = (g: GEvent) => g.allDay || (g.startMin !== null && g.startMin <= 30 && (g.endMin ?? 0) >= 23 * 60)
+  const gcalTimed = gcal.filter(g => !isAllDay(g) && g.startMin !== null)
   const gcalBlocks: TLBlock[] = gcalTimed.map(g => ({ id:'g-'+g.id, kind:'gcal', title:g.title, color:g.color ?? GCAL_COLOR, start:g.startMin as number, duration:Math.max(15, (g.endMin ?? (g.startMin as number) + 30) - (g.startMin as number)), timed:true, gcal:g }))
-  const gcalAllDay = gcal.filter(g => g.allDay)
+  const gcalAllDay = gcal.filter(isAllDay)
 
   const laidOut = layoutTimelineBlocks([...taskBlocks, ...reminderBlocks, ...habitBlocks, ...gcalBlocks])
   // Auto-placed (unscheduled) tasks stack sequentially from their type's
@@ -84,6 +86,7 @@ export function TimelineDay({
 
   return (
     <div data-tl-day={date} style={{ flex:'1 1 160px', minWidth:'160px', maxWidth:'260px', display:'flex', flexDirection:'column', border:'1px solid '+(isToday?'rgba(0,212,255,0.25)':C.border), borderRadius:'0.75rem', opacity:isPast?0.6:1, transition:'opacity 0.15s' }}>
+      <div style={{ position:'sticky', top:0, zIndex:5, background:C.bg }}>
       <div style={{ textAlign:'center', padding:'0.4rem 0', borderBottom:'1px solid '+C.border, flexShrink:0 }}>
         <p style={{ fontSize:'0.58rem', fontWeight:700, letterSpacing:'0.1em', textTransform:'uppercase', margin:'0 0 0.1rem', color:isToday?C.cyan:C.sec }}>{dayName}</p>
         <p style={{ fontSize:'1.1rem', fontWeight:900, margin:0, color:isToday?C.cyan:C.text }}>{dayNum}</p>
@@ -113,6 +116,7 @@ export function TimelineDay({
           ))}
         </div>
       )}
+      </div>
       <div style={{ position:'relative', flexShrink:0, overflow:'hidden' }}>
         <div style={{ position:'relative', height:gridHeight, overflow:'hidden' }}>
           {hours.map(h => (

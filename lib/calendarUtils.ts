@@ -88,13 +88,16 @@ export function fmtWeekRange(start: Date, days: number = 7): string {
 // to a default anchor by task_type (Flow -> morning, Personal/Admin ->
 // evening, everything else -> midday) purely for display — dragging a task
 // commits a real start_time so it stops floating.
-export const TL_START_MIN = 6 * 60   // 06:00
+export const TL_START_MIN = 1 * 60   // 01:00 (grid starts here; the view opens scrolled to TL_FOCUS_MIN)
+
+// The calendar opens scrolled to this time so the working day is in focus.
+export const TL_FOCUS_MIN = 6 * 60   // 06:00
 
 export const TL_END_MIN = 23 * 60    // 23:00
 
 export const TL_SNAP_MIN = 15
 
-// Zoom presets (px/minute) — low end shows the whole 06:00-23:00 day in one
+// Zoom presets (px/minute) — low end shows the whole 01:00-23:00 day in one
 // screen ("all of today's tasks"), high end spreads a single hour out for
 // precise placement ("some in the next hour"). Default sits in the middle.
 export const TL_ZOOM_LEVELS = [0.35, 0.55, 0.85, 1.3, 2, 3]
