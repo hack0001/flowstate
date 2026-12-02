@@ -257,7 +257,8 @@ function CalendarPageInner() {
   async function sendTestNotification() {
     setTestMsg('Sending…')
     try {
-      const r = await fetch('/api/cron/morning-summary'), d = await r.json() as { ok?: boolean; sent?: string[]; failed?: string[]; error?: string }
+      const r = await fetch('/api/cron/morning-summary')
+      const d = await r.json().catch(() => ({ error: 'server error ' + r.status + ' (not JSON)' })) as { ok?: boolean; sent?: string[]; failed?: string[]; error?: string }
       setTestMsg(r.ok && d.ok ? 'Sent (' + (d.sent ?? []).join(', ') + ')' + (d.failed?.length ? ' — failed: ' + d.failed.join(', ') : '') + '. Check your phone.' : 'Failed: ' + (d.error ?? r.status))
     } catch { setTestMsg('Failed: could not reach the server') }
   }

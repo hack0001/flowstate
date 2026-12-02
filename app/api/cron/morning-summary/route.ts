@@ -34,6 +34,7 @@ export async function GET(req: NextRequest) {
   const dry = req.nextUrl.searchParams.get('dry') === '1'
   if (!topic && !chatHook && !dry) return NextResponse.json({ error: 'Set NTFY_TOPIC and/or GOOGLE_CHAT_WEBHOOK' }, { status: 500 })
 
+  try {
   const evening = req.nextUrl.searchParams.get('mode') === 'evening'
   const target = new Date(Date.now() + (evening ? 86400000 : 0))
   const today = target.toLocaleDateString('en-CA', { timeZone: 'Europe/London' })   // the day being summarised
@@ -69,16 +70,18 @@ export async function GET(req: NextRequest) {
   if (dry) return NextResponse.json({ ok: true, text })
 
   const sent: string[] = [], failed: string[] = []
-  const title = 'FlowState – ' + (evening ? 'tomorrow, ' : '') + target.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/London' })
+  const title = 'FlowState - ' + (evening ? 'tomorrow, ' : '') + target.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/London' })
 
   if (topic) {
     const token = process.env.NTFY_TOKEN
     const server = (process.env.NTFY_SERVER || 'https://ntfy.sh').replace(/\/$/, '')
-    const res = await fetch(server + '/' + encodeURIComponent(topic), {
-      method: 'POST', body: text,
-      headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), Title: title, Priority: 'default', Tags: 'sunny' },
-    })
-    ;(res.ok ? sent : failed).push('ntfy ' + res.status)
+    try {
+      const res = await fetch(server + '/' + encodeURIComponent(topic.trim()), {
+        method: 'POST', body: text,
+        headers: { ...(token ? { Authorization: 'Bearer ' + token.trim() } : {}), Title: title.replace(/[^\x20-\x7e]/g, ''), Priority: 'default', Tags: 'sunny' },
+      })
+      ;(res.ok ? sent : failed).push('ntfy ' + res.status + (res.ok ? '' : ' ' + (await res.text()).slice(0, 120)))
+    } catch (e) { failed.push('ntfy error: ' + (e instanceof Error ? e.message : 'unknown')) }
   }
   // Google Chat: a Space's incoming webhook (Space name -> Apps & integrations -> Webhooks). Private to the space's members.
   if (chatHook) {
@@ -87,4 +90,7 @@ export async function GET(req: NextRequest) {
   }
   if (failed.length && !sent.length) return NextResponse.json({ error: failed.join(', ') }, { status: 502 })
   return NextResponse.json({ ok: true, sent, failed })
+  } catch (e) {
+    return NextResponse.json({ error: 'Summary crashed: ' + (e instanceof Error ? e.message : 'unknown') }, { status: 500 })
+  }
 }
