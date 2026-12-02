@@ -1,0 +1,62 @@
+import { NextRequest, NextResponse } from 'next/server'
+import crypto from 'crypto'
+import { createSupabaseServiceClient } from '@/lib/supabaseServer'
+import { reminderOccursOn, fetchRemindersRow } from '@/lib/reminders'
+import { listEvents } from '@/lib/googleCalendar'
+import { layerEvents } from '@/lib/calendarLayers'
+
+// Morning summary pushed to your phone, triggered by Vercel Cron (see vercel.json).
+// Delivery is via ntfy. Set NTFY_TOPIC on Vercel. For a PRIVATE topic (recommended): reserve it on your ntfy
+// account, set it to deny-all for everyone else, create an access token, and set NTFY_TOKEN to that token --
+// then only your account can read or publish it. NTFY_SERVER is optional (defaults to https://ntfy.sh). Like the Search Console cron it authenticates itself with CRON_SECRET.
+//   GET /api/cron/morning-summary            -> sends the summary
+//   GET /api/cron/morning-summary?dry=1      -> returns the text without sending (still needs the bearer token)
+export const maxDuration = 30
+
+function authorised(req: NextRequest): boolean {
+  const secret = process.env.CRON_SECRET
+  if (!secret) return false
+  const a = Buffer.from(req.headers.get('authorization') ?? ''), b = Buffer.from('Bearer ' + secret)
+  return a.length === b.length && crypto.timingSafeEqual(a, b)
+}
+const hhmm = (m: number) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0')
+
+export async function GET(req: NextRequest) {
+  if (!authorised(req)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const topic = process.env.NTFY_TOPIC
+  const dry = req.nextUrl.searchParams.get('dry') === '1'
+  if (!topic && !dry) return NextResponse.json({ error: 'NTFY_TOPIC is not set' }, { status: 500 })
+
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' })
+  const db = createSupabaseServiceClient()
+  const lines: string[] = []
+
+  const { data: tasks } = await db.from('master_tasks').select('title,start_time,is_frog')
+    .eq('due_date', today).neq('status', 'Done').neq('archived', true).order('start_time', { ascending: true, nullsFirst: false }).limit(15)
+  const { data: rems } = await db.from('reminders').select('*')
+  const todays = (rems ?? []).map(fetchRemindersRow).filter(r => reminderOccursOn(r, today))
+  let events: { title: string; startMin: number | null }[] = []
+  try { events = await listEvents(today, today) } catch { /* calendar not authorised: skip */ }
+  let games: { title: string; startMin: number | null }[] = []
+  try { games = await layerEvents('liverpool', today, today) } catch { /* ignore */ }
+
+  const timed = [
+    ...events.map(e => ({ t: e.startMin, text: e.title })),
+    ...games.map(e => ({ t: e.startMin, text: e.title })),
+    ...todays.map(r => ({ t: r.timeLabel ? Number(r.timeLabel.slice(0, 2)) * 60 + Number(r.timeLabel.slice(3, 5)) || null : null, text: (r.emoji ? r.emoji + ' ' : '') + r.title })),
+  ].sort((a, b) => (a.t ?? 9999) - (b.t ?? 9999))
+  if (timed.length) { lines.push('TODAY'); for (const x of timed) lines.push((x.t !== null && !Number.isNaN(x.t) ? hhmm(x.t) + ' ' : '• ') + x.text) }
+  if (tasks?.length) { lines.push('', 'TASKS (' + tasks.length + ')'); for (const t of tasks) lines.push((t.is_frog ? '🐸 ' : '• ') + (t.start_time ? t.start_time.slice(0, 5) + ' ' : '') + t.title) }
+  if (!lines.length) lines.push('Nothing scheduled today.')
+  const text = lines.join('\n')
+  if (dry) return NextResponse.json({ ok: true, text })
+
+  const token = process.env.NTFY_TOKEN
+  const server = (process.env.NTFY_SERVER || 'https://ntfy.sh').replace(/\/$/, '')
+  const res = await fetch(server + '/' + encodeURIComponent(topic!), {
+    method: 'POST', body: text,
+    headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), Title: 'FlowState – ' + new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/London' }), Priority: 'default', Tags: 'sunny' },
+  })
+  if (!res.ok) return NextResponse.json({ error: 'ntfy ' + res.status + (res.status === 401 || res.status === 403 ? ' (check NTFY_TOKEN and that the topic is reserved for your account)' : '') }, { status: 502 })
+  return NextResponse.json({ ok: true, sent: lines.length })
+}

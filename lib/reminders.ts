@@ -19,6 +19,8 @@ export type Reminder = {
   // Calendar Timeline block length in minutes (041_reminder_habit_duration.sql)
   // — defaults to 30 for rows written before this column existed.
   durationMin: number
+  // Minutes before the start to alert on the phone (pushed to Google Calendar). null/undefined = no alert.
+  alertMin?: number | null
 }
 
 export function reminderOccursOn(r: Reminder, dateStr: string): boolean {
@@ -69,6 +71,6 @@ export function describeRecurrence(rec: ReminderRecurrence): string {
   }
 }
 
-export function fetchRemindersRow(row: { id: string; title: string; emoji: string; color: string; start_date: string; recurrence: unknown; time_label: string; duration_min?: number | null }): Reminder {
-  return { id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date, recurrence: row.recurrence as ReminderRecurrence, timeLabel: row.time_label, durationMin: row.duration_min ?? 30 }
+export function fetchRemindersRow(row: { id: string; title: string; emoji: string; color: string; start_date: string; recurrence: unknown; time_label: string; duration_min?: number | null; alert_min?: number | null }): Reminder {
+  return { id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date, recurrence: row.recurrence as ReminderRecurrence, timeLabel: row.time_label, durationMin: row.duration_min ?? 30, alertMin: row.alert_min ?? null }
 }

@@ -60,6 +60,8 @@ export async function upsertTaskEvent(t: PushTask): Promise<string | null> {
     end: { dateTime: `${t.due_date}T${hhmm(endMin)}`, timeZone: CAL_TZ },
     description: 'Scheduled from FlowState',
     extendedProperties: { private: { flowstate: '1', taskId: t.id } },
+    // Phone alert 10 minutes before every timed task FlowState pushes.
+    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }] },
   }
   if (t.google_event_id) {
     const res = await gfetch('/events/' + encodeURIComponent(t.google_event_id), { method: 'PATCH', body: JSON.stringify(body) })
@@ -152,4 +154,61 @@ async function fetchEvents(calendarId: string, from: string, to: string, opt: { 
     }
   }
   return out
+}
+
+export type PushReminder = {
+  id: string; title: string; emoji: string; start_date: string; time_label: string | null; duration_min: number | null
+  recurrence: { type: string; every?: number; unit?: string } | null; alert_min: number | null; google_event_id: string | null
+}
+
+function parseLabel(label: string | null): number | null {
+  if (!label) return null
+  const m = label.trim().match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i)
+  if (!m) return null
+  let h = parseInt(m[1], 10); const min = m[2] ? parseInt(m[2], 10) : 0; const ap = m[3]?.toLowerCase()
+  if (ap === 'pm' && h < 12) h += 12
+  if (ap === 'am' && h === 12) h = 0
+  return h > 23 || min > 59 ? null : h * 60 + min
+}
+
+function rruleFor(rec: PushReminder['recurrence']): string[] {
+  if (!rec) return []
+  const n = Math.max(1, rec.every ?? 1)
+  switch (rec.type) {
+    case 'daily': return ['RRULE:FREQ=DAILY']
+    case 'weekday': return ['RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR']
+    case 'weekly': return ['RRULE:FREQ=WEEKLY;INTERVAL=' + n]
+    case 'monthly': return ['RRULE:FREQ=MONTHLY;INTERVAL=' + n]
+    case 'yearly': return ['RRULE:FREQ=YEARLY;INTERVAL=' + n]
+    case 'custom': {
+      const f = rec.unit === 'days' ? 'DAILY' : rec.unit === 'weeks' ? 'WEEKLY' : rec.unit === 'months' ? 'MONTHLY' : 'YEARLY'
+      return ['RRULE:FREQ=' + f + ';INTERVAL=' + n]
+    }
+    default: return []
+  }
+}
+
+/** Create/update the repeating Google event for a reminder that has a phone alert. Untimed reminders sit at 09:00. */
+export async function upsertReminderEvent(r: PushReminder): Promise<string | null> {
+  if (r.alert_min === null || r.alert_min === undefined) return null
+  const startMin = parseLabel(r.time_label) ?? 9 * 60
+  const endMin = Math.min(startMin + (r.duration_min ?? 30), 24 * 60 - 1)
+  const hhmm = (m: number) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0') + ':00'
+  const body = {
+    summary: (r.emoji ? r.emoji + ' ' : '') + r.title,
+    start: { dateTime: `${r.start_date}T${hhmm(startMin)}`, timeZone: CAL_TZ },
+    end: { dateTime: `${r.start_date}T${hhmm(endMin)}`, timeZone: CAL_TZ },
+    recurrence: rruleFor(r.recurrence),
+    description: 'Reminder from FlowState',
+    extendedProperties: { private: { flowstate: '1', reminderId: r.id } },
+    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: r.alert_min }] },
+  }
+  if (r.google_event_id) {
+    const res = await gfetch('/events/' + encodeURIComponent(r.google_event_id), { method: 'PATCH', body: JSON.stringify(body) })
+    if (res.ok) return r.google_event_id
+    if (res.status !== 404 && res.status !== 410) await fail(res, 'update reminder')
+  }
+  const res = await gfetch('/events', { method: 'POST', body: JSON.stringify(body) })
+  if (!res.ok) await fail(res, 'create reminder')
+  return (await res.json()).id as string
 }

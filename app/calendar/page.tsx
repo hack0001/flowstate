@@ -11,6 +11,7 @@ import { GEvent, MONTHS, DAY_ABBR, Task, HoverTip, OrgMove, OverdueMove, HabitBl
 import { TaskCard } from '@/components/calendar/TaskCard'
 import { TimelineBlock } from '@/components/calendar/TimelineBlock'
 import { TimelineDay } from '@/components/calendar/TimelineDay'
+import { Modal } from '@/components/ui'
 import { GcalEventModal } from '@/components/calendar/GcalEventModal'
 import { QuickAdd } from '@/components/calendar/QuickAdd'
 import { OrganiseModal } from '@/components/calendar/OrganiseModal'
@@ -111,7 +112,7 @@ function CalendarPageInner() {
   const [reminders, setReminders] = useState<Reminder[]>([])
   const [showReminderModal, setShowReminderModal] = useState(false)
   const [editingReminder, setEditingReminder] = useState<Reminder | null>(null)
-  const [reminderDraft, setReminderDraft] = useState<{ title:string; emoji:string; color:string; startDate:string; recurrence:ReminderRecurrence; timeLabel:string; durationMin:number }>({ title:'', emoji:'', color:C.green, startDate:todayStr, recurrence:{ type:'daily' }, timeLabel:'', durationMin:30 })
+  const [reminderDraft, setReminderDraft] = useState<{ title:string; emoji:string; color:string; startDate:string; recurrence:ReminderRecurrence; timeLabel:string; durationMin:number; alertMin:number|null }>({ title:'', emoji:'', color:C.green, startDate:todayStr, recurrence:{ type:'daily' }, timeLabel:'', durationMin:30, alertMin:null })
 
   // Hover tooltip — schedule items (task cards, reminder chips, habit chips)
   // truncate their title in the compact day column, so hovering shows the
@@ -233,6 +234,25 @@ function CalendarPageInner() {
       return next
     })
   }
+  // Manual birthdays: saved as a yearly reminder (🎂), so they repeat every year and show on the calendar + Home.
+  const [showBday, setShowBday] = useState(false)
+  const [bdayName, setBdayName] = useState('')
+  const [bdayDate, setBdayDate] = useState('')
+  function addBirthday() {
+    const name = bdayName.trim()
+    if (!name || !bdayDate) return
+    const r: Reminder = { id: Date.now().toString(), title: name + "'s birthday", emoji: '🎂', color: '#ec4899', startDate: bdayDate, recurrence: { type: 'yearly', every: 1 }, timeLabel: '', durationMin: 30, alertMin: 0 }
+    setReminders(prev => {
+      const next = [...prev, r]
+      try { localStorage.setItem('flowstate_reminders', JSON.stringify(next)) } catch {}
+      return next
+    })
+    supabase.from('reminders')
+      .upsert({ id: r.id, title: r.title, emoji: r.emoji, color: r.color, start_date: r.startDate, recurrence: r.recurrence, time_label: r.timeLabel, duration_min: r.durationMin, alert_min: r.alertMin ?? null }, { onConflict: 'id' })
+      .then(({ error }) => { if (error) console.error('[birthday] save failed:', error.message); else pushReminder(r.id) })
+    setBdayName(''); setBdayDate(''); setShowBday(false)
+  }
+
   // Click a layer's name to open a scrollable list of its upcoming events (next 2 years).
   const [openLayer, setOpenLayer] = useState<string | null>(null)
   const [openLayerEvents, setOpenLayerEvents] = useState<GEvent[] | null>(null)
@@ -314,6 +334,14 @@ function CalendarPageInner() {
 
   // Push (or remove) a task's Google event. Fire-and-forget: the task itself is
   // already saved, a failed sync just surfaces in the banner.
+  // Push (or, with no alert set, remove) a reminder's Google Calendar copy so the phone alerts.
+  function pushReminder(reminderId: string) {
+    if (!gcalOn) return
+    fetch('/api/gcal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'push-reminder', reminderId }) })
+      .then(async r => { if (!r.ok) setGcalErr(((await r.json().catch(() => ({}))) as { error?: string }).error ?? 'Google Calendar sync failed') })
+      .catch(() => {})
+  }
+
   function syncTask(taskId: string, action: 'push' | 'remove' = 'push') {
     if (!gcalOn) return
     fetch('/api/gcal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, taskId }) })
@@ -342,7 +370,7 @@ function CalendarPageInner() {
     } catch {}
     supabase.from('reminders').select('*').order('start_date').then(({ data }) => {
       if (!data || data.length === 0) return
-      const r = data.map(row => ({ id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date as string, recurrence: row.recurrence as ReminderRecurrence, timeLabel: row.time_label as string, durationMin: (row.duration_min as number | null) ?? 30 }))
+      const r = data.map(row => ({ id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date as string, recurrence: row.recurrence as ReminderRecurrence, timeLabel: row.time_label as string, durationMin: (row.duration_min as number | null) ?? 30, alertMin: (row.alert_min as number | null) ?? null }))
       setReminders(r)
       try { localStorage.setItem('flowstate_reminders', JSON.stringify(r)) } catch {}
     })
@@ -825,8 +853,8 @@ function CalendarPageInner() {
   function openReminderForm(r: Reminder | null) {
     setEditingReminder(r)
     setReminderDraft(r
-      ? { title:r.title, emoji:r.emoji, color:r.color, startDate:r.startDate, recurrence:{ ...r.recurrence } as ReminderRecurrence, timeLabel:r.timeLabel, durationMin:r.durationMin ?? 30 }
-      : { title:'', emoji:'', color:C.green, startDate:todayStr, recurrence:{ type:'daily' }, timeLabel:'', durationMin:30 }
+      ? { title:r.title, emoji:r.emoji, color:r.color, startDate:r.startDate, recurrence:{ ...r.recurrence } as ReminderRecurrence, timeLabel:r.timeLabel, durationMin:r.durationMin ?? 30, alertMin:r.alertMin ?? null }
+      : { title:'', emoji:'', color:C.green, startDate:todayStr, recurrence:{ type:'daily' }, timeLabel:'', durationMin:30, alertMin:30 }
     )
     setShowReminderModal(true)
   }
@@ -838,7 +866,7 @@ function CalendarPageInner() {
       title: reminderDraft.title.trim(), emoji: reminderDraft.emoji,
       color: reminderDraft.color, startDate: reminderDraft.startDate,
       recurrence: reminderDraft.recurrence, timeLabel: reminderDraft.timeLabel,
-      durationMin: reminderDraft.durationMin,
+      durationMin: reminderDraft.durationMin, alertMin: reminderDraft.alertMin,
     }
     setReminders(prev => {
       const next = editingReminder ? prev.map(x => x.id === r.id ? r : x) : [...prev, r]
@@ -846,8 +874,8 @@ function CalendarPageInner() {
       return next
     })
     supabase.from('reminders')
-      .upsert({ id: r.id, title: r.title, emoji: r.emoji, color: r.color, start_date: r.startDate, recurrence: r.recurrence, time_label: r.timeLabel, duration_min: r.durationMin }, { onConflict: 'id' })
-      .then(({ error }) => { if (error) console.error('[reminders] upsert failed:', error.message, error) })
+      .upsert({ id: r.id, title: r.title, emoji: r.emoji, color: r.color, start_date: r.startDate, recurrence: r.recurrence, time_label: r.timeLabel, duration_min: r.durationMin, alert_min: r.alertMin ?? null }, { onConflict: 'id' })
+      .then(({ error }) => { if (error) console.error('[reminders] upsert failed:', error.message, error); else pushReminder(r.id) })
     setShowReminderModal(false)
     setEditingReminder(null)
   }
@@ -858,8 +886,11 @@ function CalendarPageInner() {
       try { localStorage.setItem('flowstate_reminders', JSON.stringify(next)) } catch {}
       return next
     })
-    supabase.from('reminders').delete().eq('id', id)
+    // Remove its Google Calendar copy first (the server needs the row to find the event), then the row itself.
+    const removeRow = () => supabase.from('reminders').delete().eq('id', id)
       .then(({ error }) => { if (error) console.error('[reminders] delete failed:', error.message, error) })
+    if (gcalOn) fetch('/api/gcal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'remove-reminder', reminderId: id }) }).catch(() => {}).finally(removeRow)
+    else removeRow()
     setShowReminderModal(false)
     setEditingReminder(null)
   }
@@ -958,6 +989,7 @@ function CalendarPageInner() {
               </div>
             )
           })}
+          <button type="button" onClick={() => setShowBday(true)} style={{ padding:'0.25rem 0.7rem', borderRadius:'9999px', cursor:'pointer', fontFamily:'inherit', fontSize:'0.68rem', fontWeight:700, background:'rgba(236,72,153,0.12)', border:'1px solid rgba(236,72,153,0.5)', color:'#ec4899' }}>🎂 Add birthday</button>
         </div>
       )}
       {gcalOn && gcalErr && (
@@ -1368,6 +1400,20 @@ function CalendarPageInner() {
           </aside>
         )
       })()}
+      {showBday && (
+        <Modal onClose={() => setShowBday(false)} maxWidth="22rem">
+          <h2 style={{ margin:'0 0 0.8rem', fontSize:'1rem', fontWeight:800, color:C.text }}>🎂 Add birthday</h2>
+          <input autoFocus placeholder="Name" value={bdayName} onChange={e => setBdayName(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') addBirthday() }}
+            style={{ width:'100%', boxSizing:'border-box', background:C.surface, border:'1px solid '+C.border, borderRadius:'0.5rem', padding:'0.5rem 0.7rem', color:C.text, fontFamily:'inherit', fontSize:'0.85rem', outline:'none', marginBottom:'0.6rem' }} />
+          <input type="date" value={bdayDate} onChange={e => setBdayDate(e.target.value)}
+            style={{ width:'100%', boxSizing:'border-box', background:C.surface, border:'1px solid '+C.border, borderRadius:'0.5rem', padding:'0.5rem 0.7rem', color:C.text, fontFamily:'inherit', fontSize:'0.85rem', outline:'none', colorScheme:'dark' }} />
+          <p style={{ margin:'0.4rem 0 0.9rem', fontSize:'0.68rem', color:C.muted }}>Pick any year (their birth year if you know it) &mdash; it repeats every year on that day.</p>
+          <div style={{ display:'flex', justifyContent:'flex-end', gap:'0.5rem' }}>
+            <button onClick={() => setShowBday(false)} style={{ padding:'0.5rem 0.9rem', background:'transparent', border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.sec, cursor:'pointer', fontFamily:'inherit', fontSize:'0.8rem' }}>Cancel</button>
+            <button onClick={addBirthday} disabled={!bdayName.trim() || !bdayDate} style={{ padding:'0.5rem 1.2rem', background:'#ec4899', border:'none', borderRadius:'0.5rem', color:'#fff', fontWeight:800, cursor:'pointer', fontFamily:'inherit', fontSize:'0.8rem', opacity:(!bdayName.trim() || !bdayDate)?0.5:1 }}>Save</button>
+          </div>
+        </Modal>
+      )}
       {editingGcal && <GcalEventModal key={editingGcal.id} event={editingGcal} onSave={p => saveGcal(editingGcal, p)} onDelete={() => deleteGcal(editingGcal)} onImport={() => importGcal(editingGcal)} onClose={() => setEditingGcal(null)} />}
 
       {/* Hover tooltip — full schedule item, fixed-position so the day column's own overflow can't clip it */}

@@ -1,6 +1,15 @@
 {
-  "regions": ["lhr1"],
+  "regions": [
+    "lhr1"
+  ],
   "crons": [
-    { "path": "/api/gsc/cron", "schedule": "0 6 * * *" }
+    {
+      "path": "/api/gsc/cron",
+      "schedule": "0 6 * * *"
+    },
+    {
+      "path": "/api/cron/morning-summary",
+      "schedule": "30 6 * * *"
+    }
   ]
 }

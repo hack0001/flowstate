@@ -14,7 +14,7 @@ import { TimelineDay } from '@/components/calendar/TimelineDay'
 import { QuickAdd } from '@/components/calendar/QuickAdd'
 
 /* props below are the parent page's state/handlers this modal reads */
-export function ReminderModal({ showReminderModal, setShowReminderModal, setEditingReminder, reminderDraft, editingReminder, setReminderDraft, saveReminder, deleteReminder }: { showReminderModal: boolean; setShowReminderModal: Dispatch<SetStateAction<boolean>>; setEditingReminder: Dispatch<SetStateAction<Reminder | null>>; reminderDraft: { title: string; emoji: string; color: string; startDate: string; recurrence: ReminderRecurrence; timeLabel: string; durationMin: number; }; editingReminder: Reminder | null; setReminderDraft: Dispatch<SetStateAction<{ title: string; emoji: string; color: string; startDate: string; recurrence: ReminderRecurrence; timeLabel: string; durationMin: number; }>>; saveReminder: () => void; deleteReminder: (id: string) => void }) {
+export function ReminderModal({ showReminderModal, setShowReminderModal, setEditingReminder, reminderDraft, editingReminder, setReminderDraft, saveReminder, deleteReminder }: { showReminderModal: boolean; setShowReminderModal: Dispatch<SetStateAction<boolean>>; setEditingReminder: Dispatch<SetStateAction<Reminder | null>>; reminderDraft: { title: string; emoji: string; color: string; startDate: string; recurrence: ReminderRecurrence; timeLabel: string; durationMin: number; alertMin: number | null; }; editingReminder: Reminder | null; setReminderDraft: Dispatch<SetStateAction<{ title: string; emoji: string; color: string; startDate: string; recurrence: ReminderRecurrence; timeLabel: string; durationMin: number; alertMin: number | null; }>>; saveReminder: () => void; deleteReminder: (id: string) => void }) {
   if (!(showReminderModal)) return null
   return (
     
@@ -104,6 +104,20 @@ export function ReminderModal({ showReminderModal, setShowReminderModal, setEdit
                     </div>
                   </div>
                 )}
+              </div>
+              {/* Alert -> pushed to Google Calendar, so the phone notifies */}
+              <div>
+                <label style={{ fontSize:'0.65rem', fontWeight:700, color:C.muted, textTransform:'uppercase', letterSpacing:'0.08em', display:'block', marginBottom:'0.3rem' }}>Phone alert (via Google Calendar)</label>
+                <select value={reminderDraft.alertMin === null ? '' : String(reminderDraft.alertMin)} onChange={e => setReminderDraft(d => ({ ...d, alertMin: e.target.value === '' ? null : Number(e.target.value) }))}
+                  style={{ width:'100%', background:C.surface, border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.text, fontFamily:'inherit', fontSize:'0.825rem', padding:'0.5rem 0.75rem', outline:'none' }}>
+                  <option value="">No alert</option>
+                  <option value="0">At the time</option>
+                  <option value="10">10 minutes before</option>
+                  <option value="30">30 minutes before</option>
+                  <option value="60">1 hour before</option>
+                  <option value="1440">1 day before</option>
+                </select>
+                <p style={{ fontSize:'0.62rem', color:C.muted, margin:'0.3rem 0 0' }}>With no time set, the alert is based on 9:00am.</p>
               </div>
               {/* Start date */}
               <div>

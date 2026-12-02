@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/supabaseServer'
-import { listEvents, upsertTaskEvent, updateEvent, deleteEvent } from '@/lib/googleCalendar'
+import { listEvents, upsertTaskEvent, upsertReminderEvent, updateEvent, deleteEvent } from '@/lib/googleCalendar'
 
 // Google Calendar sync endpoints for the Calendar page.
 //   GET  ?from=YYYY-MM-DD&to=YYYY-MM-DD       -> Google events in range (read-only blocks)
@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
   const auth = await requireUser()
   if (!auth.ok) return auth.response
   const body = await req.json().catch(() => ({})) as {
-    action?: string; taskId?: string
+    action?: string; taskId?: string; reminderId?: string
     eventId?: string; title?: string; date?: string; startMin?: number; endMin?: number; allDay?: boolean
   }
 
@@ -36,6 +36,27 @@ export async function POST(req: NextRequest) {
     try {
       if (body.action === 'event-delete') await deleteEvent(body.eventId)
       else await updateEvent(body.eventId, { title: body.title, date: body.date, startMin: body.startMin, endMin: body.endMin, allDay: body.allDay })
+      return NextResponse.json({ ok: true })
+    } catch (e) {
+      return NextResponse.json({ error: e instanceof Error ? e.message : 'Google Calendar error' }, { status: 502 })
+    }
+  }
+
+  // Reminders: { action:'push-reminder' | 'remove-reminder', reminderId }
+  if (body.action === 'push-reminder' || body.action === 'remove-reminder') {
+    if (!body.reminderId) return NextResponse.json({ error: 'Missing reminderId.' }, { status: 400 })
+    try {
+      const { data: rem } = await auth.supabase.from('reminders').select('*').eq('id', body.reminderId).maybeSingle()
+      if (!rem) return NextResponse.json({ ok: true, skipped: 'reminder not found' })
+      if (body.action === 'push-reminder' && rem.alert_min !== null && rem.alert_min !== undefined) {
+        const id = await upsertReminderEvent(rem)
+        if (id && id !== rem.google_event_id) await auth.supabase.from('reminders').update({ google_event_id: id }).eq('id', rem.id)
+        return NextResponse.json({ ok: true, eventId: id })
+      }
+      if (rem.google_event_id) {
+        await deleteEvent(rem.google_event_id)
+        await auth.supabase.from('reminders').update({ google_event_id: null }).eq('id', rem.id)
+      }
       return NextResponse.json({ ok: true })
     } catch (e) {
       return NextResponse.json({ error: e instanceof Error ? e.message : 'Google Calendar error' }, { status: 502 })
