@@ -74,6 +74,7 @@ export type PriceHooks = {
 export class RacingRecorder {
   races = new Map<string, Race>()
   tradedOk = true                          // false once Betfair refuses traded money (EX_TRADED) on this key
+  tradedEmpty = 0                          // polls in a row where well-traded races came back with no traded money
   hooks: PriceHooks | null = null              // e.g. the fade-drift paper bot
   private settled = new Set<string>()    // races already finished with: never pick them up again
   lastOkAt = 0
@@ -187,6 +188,19 @@ export class RacingRecorder {
             log.warn('Prices: Betfair refused traded money on this key; recording the top 3 prices only.', errText(e))
           }
         } else books = await ask(false)
+        // The free key accepts the request for traded money but may send nothing back. If races with
+        // £5,000+ matched keep coming back empty, stop asking (fewer, lighter requests) and say so once.
+        if (this.tradedOk) {
+          const busy = books.filter(b => (this.races.get(b.marketId)?.matched ?? 0) >= 5000)
+          if (busy.length) {
+            const any = busy.some(b => b.runners.some(x => (x.ex?.tradedVolume?.length ?? 0) > 0))
+            this.tradedEmpty = any ? 0 : this.tradedEmpty + 1
+            if (this.tradedEmpty >= 20) {
+              this.tradedOk = false
+              log.warn('Prices: this key sends no traded money (20 checks of well-traded races came back empty); recording the top 3 prices only.')
+            }
+          }
+        }
         this.ok()
         for (const r of chunk) r.lastPolled = now
         for (const b of books) {

@@ -28,7 +28,7 @@ import { HISTORY_BUCKET, expandHistory, historyPath, type HistDay, type HistInde
 import { pickPath, OFF } from '../../lib/betfair/insights'
 import { ladderMid, priceAtIndex, tickDown, tickIndex, tickUp, ticksBetween } from '../../lib/betfair/ticks'
 import { footballBenter, overUnderBlend, racingBenter, selfTest, type Deps } from './benter'
-import { horseImplied, impliedSection, placeRacesOf, racingPricePath, winVsPlace, type PlaceRace } from './implied'
+import { horseImplied, impliedSection, solveGrid, placeRacesOf, racingPricePath, winVsPlace, type PlaceRace } from './implied'
 
 const C = 0.05                                      // commission on net winnings
 const REPORT_DIR = 'reports'
@@ -344,6 +344,8 @@ async function main() {
   if (process.env.SCOUT_HISTORY !== '1') {
     L.push('**Recordings only.** The Betfair history files (last traded prices only) are switched off; everything below uses your own recordings of real back and lay prices. To bring the history sections back, run with SCOUT_HISTORY=1.', '')
     try { L.push(...await recordingsStudy(db)) } catch (e) { log.warn('Recordings study skipped:', errText(e)); L.push('', '## Your own recordings', '', `Skipped: ${errText(e)}`) }
+    log.info('Scout: football recordings')
+    try { L.push(...await footballRecordings(db)) } catch (e) { log.warn('Football recordings skipped:', errText(e)); L.push('', '## Football on your recordings', '', `Skipped: ${errText(e)}`) }
     L.push('', '_Paper research only. Past results don\'t guarantee future ones; stake small and keep testing on new data before trusting any system._')
     const report = L.join('\n')
     console.log('\n' + report + '\n')
@@ -1949,14 +1951,14 @@ type RecSnap = { market_id: string; at: string; inplay?: boolean; runners: [numb
 // The chance of a resting order filling, and what the price does after it fills (or doesn't).
 function fillLines(F: Map<string, { n: number; within: number[]; after: number[]; missed: number[] }>): string[] {
   const L = ['', '### The chance of getting filled', '',
-    'Every minute from 60 to 2 before the off, for each top-six runner priced 1.5 to 15: one offer to back and one offer to lay, left for up to 10 minutes. **Join**: at the best price on your side, at the back of the queue already there. **One tick behind**: a tick further from the market. **Improve**: inside the spread, first in the queue (only when the spread is 2+ ticks wide). Fills judged as in the market-making test: **through** (the price moved past you), **queue** (the money traded at your price cleared the queue ahead of you plus a £2 stake of your own; needs the newer recordings) and **touch** (anything traded there).',
+    'Every minute from 60 to 2 before the off, for each top-six runner priced 1.5 to 15: one offer to back and one offer to lay, left for up to 10 minutes. **Join**: at the best price on your side, at the back of the queue already there. **One tick behind**: a tick further from the market. **Improve**: inside the spread, first in the queue (only when the spread is 2+ ticks wide). Fills judged as in the market-making test: **through** (the price moved past you), **estimate** (money waiting at your price that vanished while trades were at your price, counted as matched), **queue** (the money traded at your price cleared the queue ahead of you plus a £2 stake of your own; needs the newer recordings) and **touch** (anything traded there).',
     '', '**After a fill**: how many ticks the price had moved 5 minutes later, + in your favour, − against (measured from your price, so a spread you earned counts). If fills come mostly just before the price moves against you, this is negative: that\'s adverse selection, the hidden cost of offering. **Not filled**: how the price moved over the 10 minutes for the orders that never filled, + meaning it went the way you wanted. A big positive number there means the trades you miss are the good ones.', '']
   const tk = (xs: number[]) => xs.length ? sgn1(avg(xs), 2) : '–'
   const pc = (a: number, b: number) => b ? `${Math.round(a / b * 100)}%` : '–'
   const sum = (pred: (k: string) => boolean) => { const o = { n: 0, within: [0, 0, 0, 0], after: [] as number[], missed: [] as number[] }; for (const [k, c] of F) if (pred(k)) { o.n += c.n; c.within.forEach((v, i) => o.within[i] += v); o.after.push(...c.after); o.missed.push(...c.missed) } return o }
   const levels: Record<string, string> = { join: 'Join the queue', behind: 'One tick behind', improve: 'Improve (inside the spread)' }
   const rowsA: (string | number)[][] = []
-  for (const lv of ['improve', 'join', 'behind']) for (const md of ['through', 'queue', 'touch']) {
+  for (const lv of ['improve', 'join', 'behind']) for (const md of ['through', 'estimate', 'queue', 'touch']) {
     const c = sum(k => k.endsWith(`|${lv}|${md}`))
     if (!c.n) continue
     rowsA.push([`${levels[lv]}, ${md}`, c.n.toLocaleString('en-GB'), pc(c.within[0], c.n), pc(c.within[1], c.n), pc(c.within[2], c.n), pc(c.within[3], c.n), tk(c.after), tk(c.missed)])
@@ -1965,12 +1967,12 @@ function fillLines(F: Map<string, { n: number; within: number[]; after: number[]
   const rowsB: (string | number)[][] = []
   for (const band of ['60 to 30 min', '30 to 10 min', '10 to 2 min']) for (const quiet of ['quiet', 'normal', 'busy']) {
     const g = (md: string) => F.get(`${band}|${quiet}|join|${md}`)
-    const th = g('through'), qu = g('queue'), to = g('touch')
+    const th = g('through'), es = g('estimate'), qu = g('queue'), to = g('touch')
     if (!th?.n) continue
-    rowsB.push([`${band}, ${quiet}`, th.n.toLocaleString('en-GB'), pc(th.within[2], th.n), qu ? pc(qu.within[2], qu.n) : '–', to ? pc(to.within[2], to.n) : '–', tk(th.after), qu ? tk(qu.after) : '–', tk(th.missed)])
+    rowsB.push([`${band}, ${quiet}`, th.n.toLocaleString('en-GB'), pc(th.within[2], th.n), es ? pc(es.within[2], es.n) : '–', qu ? pc(qu.within[2], qu.n) : '–', to ? pc(to.within[2], to.n) : '–', tk(th.after), es ? tk(es.after) : '–', tk(th.missed)])
   }
   L.push('**Joining the queue, by when and how busy the market was** (filled within 5 minutes):', '',
-    rowsB.length ? table(['When, how busy', 'Orders', 'Filled: through', 'Filled: queue', 'Filled: touch', 'After a fill: through (ticks)', 'After a fill: queue (ticks)', 'Not filled: price moved (ticks)'], rowsB) : 'No orders yet.', '')
+    rowsB.length ? table(['When, how busy', 'Orders', 'Filled: through', 'Filled: estimate', 'Filled: queue', 'Filled: touch', 'After a fill: through (ticks)', 'After a fill: estimate (ticks)', 'Not filled: price moved (ticks)'], rowsB) : 'No orders yet.', '')
   L.push('How to read it: offering pays only where orders fill often enough **and** the price after a fill isn\'t, on average, against you by more than the spread. The queue rows are the realistic ones once there is traded-money data; through is cautious and touch is the best case.', '')
   return L
 }
@@ -1979,17 +1981,296 @@ function fillLines(F: Map<string, { n: number; within: number[]; after: number[]
 function quotingLines(Q: Map<string, { quotes: number; both: number; one: number; oneRet: number[]; perQuote: number[] }>, qTraded: number): string[] {
   const L = ['', '### Offering prices on both sides (market making)', '',
     'The trade you described: never take a price, offer on both sides and wait. At each minute from 60 to 2 before the off, for a top-six runner priced 1.5 to 15 with a one-tick spread: offer to back at the best lay price and offer to lay at the best back price, each at the back of the queue already waiting there, for up to 5 minutes. **Both filled**: you earn the one-tick spread. **One filled**: you\'re left holding a position (the risk: orders tend to fill just as the price moves against you); it\'s closed at the price on offer if the price moves 2 ticks against you, or after 5 minutes. Returns are per £1 after commission, averaged over every quote (a quote where nothing filled counts as 0).',
-    '', `Fills judged three ways. **Through**: the price moved past your order, so everyone ahead of you and you were matched (cautious). **Queue**: the money traded at your price since you joined at least equals the queue that was ahead of you (needs the recorder's traded-money data; ${qTraded.toLocaleString('en-GB')} quotes had it). **Touch**: anything traded at your price, as if you were first in the queue (the best case). "Quiet" is 0 to 2 ticks of movement in the previous 10 minutes, "normal" 3 to 6, "busy" 7+.`, '']
+    '', `Fills judged three ways. **Through**: the price moved past your order, so everyone ahead of you and you were matched (cautious). **Queue**: the money traded at your price since you joined at least equals the queue that was ahead of you (needs the recorder's traded-money data; ${qTraded.toLocaleString('en-GB')} quotes had it). **Estimate**: the money waiting at your price that disappeared while the last trade was at your price is counted as matched; once that covers the queue ahead of you (plus your £2), you're filled. Some of it may be cancellations, and money that joins behind you hides some matching, so it's an estimate between through and touch. **Touch**: anything traded at your price, as if you were first in the queue (the best case). "Quiet" is 0 to 2 ticks of movement in the previous 10 minutes, "normal" 3 to 6, "busy" 7+.`, '']
   const rows: (string | number)[][] = []
   for (const band of ['60 to 30 min', '30 to 10 min', '10 to 2 min']) for (const quiet of ['quiet', 'normal', 'busy']) {
-    const th = Q.get(`${band}|${quiet}|through`), qu = Q.get(`${band}|${quiet}|queue`), to = Q.get(`${band}|${quiet}|touch`)
+    const th = Q.get(`${band}|${quiet}|through`), qu = Q.get(`${band}|${quiet}|queue`), es = Q.get(`${band}|${quiet}|estimate`), to = Q.get(`${band}|${quiet}|touch`)
     if (!th?.quotes) continue
     const per = (c?: typeof th) => c?.quotes ? `${pct(avg(c.perQuote), 2)}${c.quotes > 2 ? ` (p ${pfmt(pOf(tStat(c.perQuote)))})` : ''}` : '–'
     const fills = (c?: typeof th) => c?.quotes ? `${Math.round(c.both / c.quotes * 100)}% / ${Math.round(c.one / c.quotes * 100)}%` : '–'
-    rows.push([`${band}, ${quiet}`, th.quotes.toLocaleString('en-GB'), fills(th), per(th), th.oneRet.length ? pct(avg(th.oneRet), 2) : '–', fills(qu), per(qu), fills(to), per(to)])
+    rows.push([`${band}, ${quiet}`, th.quotes.toLocaleString('en-GB'), fills(th), per(th), th.oneRet.length ? pct(avg(th.oneRet), 2) : '–', fills(es), per(es), es?.oneRet.length ? pct(avg(es.oneRet), 2) : '–', fills(qu), per(qu), fills(to), per(to)])
   }
-  L.push(rows.length ? table(['When, how busy', 'Quotes', 'Through: both / one filled', 'Through: return per quote', 'Through: when only one filled', 'Queue: both / one filled', 'Queue: return per quote', 'Touch: both / one filled', 'Touch: return per quote'], rows) : 'No quotes yet.', '')
-  L.push('How to read it: a row worth trading would show a positive return under **queue** (or at least **through**), not just under touch. If only touch pays, the profit depends on being first in the queue, which you usually won\'t be. The "when only one filled" column is the adverse-selection cost: how much the trades that went wrong lose.', '')
+  L.push(rows.length ? table(['When, how busy', 'Quotes', 'Through: both / one filled', 'Through: return per quote', 'Through: when only one filled', 'Estimate: both / one filled', 'Estimate: return per quote', 'Estimate: when only one filled', 'Queue: both / one filled', 'Queue: return per quote', 'Touch: both / one filled', 'Touch: return per quote'], rows) : 'No quotes yet.', '')
+  L.push('How to read it: a row worth trading would show a positive return under **queue** or **estimate** (better still, **through**), not just under touch. If only touch pays, the profit depends on being first in the queue, which you usually won\'t be. The "when only one filled" column is the adverse-selection cost: how much the trades that went wrong lose.', '')
+  return L
+}
+
+// ------------------------------------------------------------------ football on your recordings (real back and lay prices)
+// Four tests of where an edge could come from when the market prices goals well on average:
+//   1. lines out of step before kick-off (Over/Under 1.5, 2.5, 3.5 and Correct Score against the Match Odds grid)
+//   2. overshoot after a goal (does the reopened market overprice more goals?)
+//   3. time decay by game state (is the price right at each stage and score situation?)
+//   4. offering in play between goals (selling gamma as a market maker), with fills judged three ways
+type FRow = [number, number | null, number, number | null, number, number | null, unknown?]
+type FSnapR = { at: number; inplay: boolean; rs: Map<number, FRow> }
+type FMkt = { market_id: string; market_type: string; event_id: string | null; event: string; start_at: string; off_at: string; runners: { id: number; name: string }[] | null; winners: number[] | null; archived_at: string | null }
+// chance of each total number of goals from two goal rates (Poisson, Dixon-Coles correction for low scores)
+function goalTotals(lh: number, la: number, rho = -0.1): number[] {
+  const P = new Array(13).fill(0)
+  const pois = (k: number, l: number) => { let p = Math.exp(-l); for (let i = 1; i <= k; i++) p *= l / i; return p }
+  let Z = 0
+  for (let i = 0; i <= 10; i++) for (let j = 0; j <= 10; j++) {
+    let p = pois(i, lh) * pois(j, la)
+    if (i === 0 && j === 0) p *= 1 - lh * la * rho
+    else if (i === 0 && j === 1) p *= 1 + lh * rho
+    else if (i === 1 && j === 0) p *= 1 + la * rho
+    else if (i === 1 && j === 1) p *= 1 - rho
+    P[Math.min(12, i + j)] += p; Z += p
+  }
+  return P.map(x => x / Z)
+}
+async function footballRecordings(db: SupabaseClient): Promise<string[]> {
+  const L = ['', '## Football on your recordings (real back and lay prices)', '']
+  const since = new Date(Date.now() - 120 * 86_400_000).toISOString()
+  const types = ['MATCH_ODDS', 'OVER_UNDER_15', 'OVER_UNDER_25', 'OVER_UNDER_35', 'CORRECT_SCORE']
+  const markets: FMkt[] = []
+  for (let i = 0; ; i += 1000) {
+    const { data, error } = await db.from('bf_markets').select('market_id, market_type, event_id, event, start_at, off_at, runners, winners, archived_at').eq('sport', 'football').in('market_type', types).not('status', 'is', null).not('off_at', 'is', null).gte('start_at', since).order('start_at').range(i, i + 999)
+    if (error) throw new Error(error.message)
+    markets.push(...((data ?? []) as FMkt[]))
+    if (!data || data.length < 1000) break
+  }
+  const events = new Map<string, Map<string, FMkt>>()
+  for (const m of markets) { const k = m.event_id ?? m.event + m.start_at; const e = events.get(k) ?? new Map(); e.set(m.market_type, m); events.set(k, e) }
+  const withMO = [...events.values()].filter(e => e.has('MATCH_ODDS') && e.has('OVER_UNDER_25'))
+  if (withMO.length < 30) { L.push(`Only ${withMO.length} settled matches with Match Odds and Over/Under 2.5 recorded so far; this section fills in as the recorder builds up.`); return L }
+  // snapshots, day by day (database, or the archive file once moved there)
+  const byDay = new Map<string, FMkt[]>()
+  for (const m of markets) { const d = m.start_at.slice(0, 10); byDay.set(d, [...(byDay.get(d) ?? []), m]) }
+  const snaps = new Map<string, FSnapR[]>()
+  const add = (sn: { market_id: string; at: string; inplay?: boolean; runners: FRow[] }) => { const a = snaps.get(sn.market_id) ?? []; a.push({ at: Date.parse(sn.at), inplay: !!sn.inplay, rs: new Map(sn.runners.map(r => [r[0], r])) }); snaps.set(sn.market_id, a) }
+  for (const [day, ms] of byDay) {
+    if (ms.some(m => m.archived_at)) {
+      const { data } = await db.storage.from('betfair-archive').download(`${day}.json.gz`)
+      if (data) { const want = new Set(ms.map(m => m.market_id)); const j = JSON.parse(zlib.gunzipSync(Buffer.from(await data.arrayBuffer())).toString('utf8')) as { snaps: { market_id: string; at: string; inplay?: boolean; runners: FRow[] }[] }; for (const sn of j.snaps) if (want.has(sn.market_id)) add(sn) }
+    }
+    const live = ms.filter(m => !m.archived_at).map(m => m.market_id)
+    for (let i = 0; i < live.length; i += 10) for (let p = 0; ; p += 1000) {
+      const { data } = await db.from('bf_snaps').select('market_id, at, inplay, runners').in('market_id', live.slice(i, i + 10)).order('market_id').order('at').range(p, p + 999)
+      for (const sn of (data ?? []) as { market_id: string; at: string; inplay?: boolean; runners: FRow[] }[]) add(sn)
+      if (!data || data.length < 1000) break
+    }
+  }
+  for (const a of snaps.values()) a.sort((x, y) => x.at - y.at)
+  const midOf = (r?: FRow) => r ? (r[1] && r[3] ? ladderMid(r[1], r[3]) : r[5]) : null
+  // the snapshot nearest a moment (within `tol` ms), optionally only before kick-off / only in play
+  const near = (id: string, t: number, tol: number, pre?: boolean) => { let best: FSnapR | null = null; for (const s of snaps.get(id) ?? []) { if (pre !== undefined && s.inplay === pre) continue; if (Math.abs(s.at - t) <= tol && (!best || Math.abs(s.at - t) < Math.abs(best.at - t))) best = s } return best }
+  // chances of every runner at a snapshot (from the real midpoint), normalised; null if a price is missing or the book is broken
+  const chances = (m: FMkt, s: FSnapR | null) => {
+    if (!s || !m.runners) return null
+    const raw = m.runners.map(r => { const v = midOf(s.rs.get(r.id)); return v && v > 1 ? 1 / v : 0 })
+    const book = raw.reduce((a, b) => a + b, 0)
+    if (m.market_type !== 'CORRECT_SCORE' && (raw.some(x => !x) || book < 0.95 || book > 1.1)) return null
+    if (m.market_type === 'CORRECT_SCORE' && (book < 0.9 || book > 1.25)) return null
+    return new Map(m.runners.map((r, i) => [r.id, raw[i] / book]))
+  }
+  const backRet = (inP: number, outP: number) => { const g = inP / outP - 1; return g > 0 ? g * (1 - C) : g }
+  const layRet = (inP: number, outP: number) => { const g = 1 - inP / outP; return g > 0 ? g * (1 - C) : g }
+  const runToEnd = (price: number, won: boolean) => won ? (price - 1) * (1 - C) : -1
+  const rr = (xs: number[]) => xs.length ? `${pct(avg(xs), 2)}${xs.length > 2 ? ` (p ${pfmt(pOf(tStat(xs)))})` : ''}` : '–'
+  L.push(`${withMO.length.toLocaleString('en-GB')} settled matches recorded since ${markets[0].start_at.slice(0, 10)} with Match Odds and Over/Under 2.5 (and, before kick-off, Over/Under 1.5 and 3.5 and Correct Score where the match has them). Chances come from the middle of the back and lay prices, always a real ladder price; trades use the real best back and lay on offer (delayed on the free key). Early readings: no separate test period yet.`, '')
+
+  // ---------------------------------------------------------------- 1. lines out of step before kick-off
+  {
+    type LineObs = { line: string; gap: number; closed: number | null; ret: number | null; retOffer: number | null }
+    const obs: LineObs[] = []
+    for (const e of withMO) {
+      const mo = e.get('MATCH_ODDS')!, off = Date.parse(mo.off_at)
+      const t10 = off - 10 * 60_000, t1 = off - 60_000
+      const s10 = near(mo.market_id, t10, 90_000, true), c10 = chances(mo, s10)
+      if (!c10 || !mo.runners || mo.runners.length !== 3) continue
+      const draw = mo.runners.find(r => /draw/i.test(r.name))
+      const [home, away] = mo.runners.filter(r => r !== draw)
+      if (!draw || !home || !away) continue
+      const g = solveGrid(c10.get(home.id)!, c10.get(away.id)!)
+      if (!g) continue
+      const tot = goalTotals(g.lh, g.la)
+      const pOver = (n: number) => tot.slice(n + 1).reduce((a, b) => a + b, 0)        // more than n goals
+      // Correct Score's view of 3+ goals, as a check on the Over/Under 2.5 market
+      const cs = e.get('CORRECT_SCORE'), cc = cs ? chances(cs, near(cs.market_id, t10, 90_000, true)) : null
+      let csOver: number | null = null
+      if (cs && cc && cs.runners) { let s = 0; for (const r of cs.runners) { const m = /(\d+)\s*-\s*(\d+)/.exec(r.name); if (m ? +m[1] + +m[2] > 2 : /any other/i.test(r.name)) s += cc.get(r.id) ?? 0 } csOver = s }
+      for (const [code, n] of [['OVER_UNDER_15', 1], ['OVER_UNDER_25', 2], ['OVER_UNDER_35', 3]] as const) {
+        const ou = e.get(code)
+        if (!ou?.runners || !ou.winners) continue
+        const over = ou.runners.find(r => /over/i.test(r.name)), under = ou.runners.find(r => /under/i.test(r.name))
+        if (!over || !under) continue
+        const sA = near(ou.market_id, t10, 90_000, true), cA = chances(ou, sA), sB = near(ou.market_id, t1, 45_000, true), cB = chances(ou, sB)
+        if (!sA || !cA) continue
+        for (const [label, mdl] of [[`Over/Under ${n}.5 against the Match Odds grid`, pOver(n)], ...(n === 2 && csOver !== null ? [['Over/Under 2.5 against Correct Score', csOver] as const] : [])] as const) {
+          const mk = cA.get(over.id)!, gap = mk - mdl                                      // + = the line rates Over higher than the other market
+          const closed = cB ? ((cB.get(over.id)! - mk) / -gap) : null                       // share of the gap closed by a minute before the off
+          // let it run: back the side the other market prefers, at the best price on offer; offering = at the best lay price, filled if
+          // the price on offer reaches it before kick-off
+          const side = gap > 0 ? under : over, won = ou.winners.includes(side.id), r0 = sA.rs.get(side.id)
+          let ret: number | null = null, retOffer: number | null = null
+          if (r0?.[1]) ret = runToEnd(r0[1], won)
+          if (r0?.[3]) { const want = r0[3]; if ((snaps.get(ou.market_id) ?? []).some(s => !s.inplay && s.at > sA.at && s.at < off && (s.rs.get(side.id)?.[1] ?? 0) >= want)) retOffer = runToEnd(want, won) }
+          obs.push({ line: label, gap, closed: Number.isFinite(closed ?? NaN) ? closed : null, ret, retOffer })
+        }
+      }
+    }
+    L.push('### 1. Lines out of step before kick-off', '',
+      'Every football market is a slice of the final score. The Match Odds price fixes two goal rates (a Poisson score grid with the Dixon-Coles low-score correction), which give a fair chance for each Over/Under line; Correct Score gives its own chance of 3+ goals. Ten minutes before kick-off, where a line disagrees with the other market: does the gap close by a minute before the off (a trade), and does backing the side the other market prefers pay if you let it run? "Gap" is the line\'s chance of Over minus the other market\'s, in points. Taking: the best price on offer. Offering: at the best lay price, counted only if the price on offer reached it before kick-off.', '')
+    const rows: (string | number)[][] = []
+    for (const line of [...new Set(obs.map(o => o.line))]) for (const [lab, lo, hi] of [['gap under 2 points', 0, 0.02], ['2 to 4 points', 0.02, 0.04], ['4+ points', 0.04, 1]] as const) {
+      const xs = obs.filter(o => o.line === line && Math.abs(o.gap) >= lo && Math.abs(o.gap) < hi)
+      if (!xs.length) continue
+      const cl = xs.map(o => o.closed).filter((x): x is number => x !== null)
+      rows.push([`${line}, ${lab}`, xs.length.toLocaleString('en-GB'), (avg(xs.map(o => Math.abs(o.gap))) * 100).toFixed(1), cl.length ? `${Math.round(avg(cl.map(x => Math.max(-2, Math.min(2, x)))) * 100)}%` : '–', rr(xs.map(o => o.ret).filter((x): x is number => x !== null)), rr(xs.map(o => o.retOffer).filter((x): x is number => x !== null))])
+    }
+    L.push(rows.length ? table(['Line, size of gap', 'Matches', 'Average gap (points)', 'Gap closed by the off', 'Back the other market\'s side, taking: return', 'Offering: return'], rows) : 'Not enough matches with these markets yet.', '')
+  }
+
+  // ---------------------------------------------------------------- in-play series per match (Over/Under 2.5 and Match Odds, minute by minute)
+  type IP = { ou: FMkt; mo: FMkt; off: number; overId: number; underId: number; home: number; away: number; overWon: boolean; perMin: Map<number, { o?: FRow; u?: FRow; h?: FRow; a?: FRow }>; goals: { k: number; side: 'home' | 'away' | null }[]; preFav: 'home' | 'away' | null }
+  const ips: IP[] = []
+  for (const e of withMO) {
+    const ou = e.get('OVER_UNDER_25')!, mo = e.get('MATCH_ODDS')!
+    if (!ou.runners || !mo.runners || !ou.winners) continue
+    const overId = ou.runners.find(r => /over/i.test(r.name))?.id, underId = ou.runners.find(r => /under/i.test(r.name))?.id
+    const draw = mo.runners.find(r => /draw/i.test(r.name))?.id
+    const nonDraw = mo.runners.filter(r => r.id !== draw).map(r => r.id)
+    if (overId === undefined || underId === undefined || nonDraw.length !== 2) continue
+    const off = Date.parse(ou.off_at)
+    const perMin = new Map<number, { o?: FRow; u?: FRow; h?: FRow; a?: FRow }>()
+    for (const s of snaps.get(ou.market_id) ?? []) if (s.inplay) { const k = Math.round((s.at - off) / 60_000); const c = perMin.get(k) ?? {}; c.o = s.rs.get(overId); c.u = s.rs.get(underId); perMin.set(k, c) }
+    for (const s of snaps.get(mo.market_id) ?? []) if (s.inplay) { const k = Math.round((s.at - off) / 60_000); const c = perMin.get(k) ?? {}; c.h = s.rs.get(nonDraw[0]); c.a = s.rs.get(nonDraw[1]); perMin.set(k, c) }
+    if (perMin.size < 30) continue
+    const pre = chances(mo, near(mo.market_id, off - 60_000, 120_000, true))
+    const preFav = pre ? (pre.get(nonDraw[0])! > pre.get(nonDraw[1])! + 0.05 ? 'home' : pre.get(nonDraw[1])! > pre.get(nonDraw[0])! + 0.05 ? 'away' : null) : null
+    // goals: the Over's chance jumps 12+ points within a minute (goals 1 and 2; a 3rd goal settles the market); who scored: whose Match Odds price shortened
+    const preOu = chances(ou, near(ou.market_id, off - 60_000, 120_000, true))
+    let last = preOu?.get(overId) ?? 0, lastH = pre?.get(nonDraw[0]) ?? 0, lastA = pre?.get(nonDraw[1]) ?? 0
+    const goals: IP['goals'] = []
+    for (let k = 1; k <= 130; k++) {
+      const c = perMin.get(k); if (!c) continue
+      const o = midOf(c.o), h = midOf(c.h), a = midOf(c.a)
+      const ch = o ? 1 / o : null
+      if (ch !== null && ch - last >= 0.12 && goals.length < 2) { const dh = h ? 1 / h - lastH : 0, da = a ? 1 / a - lastA : 0; goals.push({ k, side: dh > da + 0.05 ? 'home' : da > dh + 0.05 ? 'away' : null }) }
+      if (ch !== null) last = ch
+      if (h) lastH = 1 / h; if (a) lastA = 1 / a
+    }
+    ips.push({ ou, mo, off, overId, underId, home: nonDraw[0], away: nonDraw[1], overWon: ou.winners.includes(overId), perMin, goals, preFav })
+  }
+  const at = (ip: IP, k: number) => { for (let j = k; j >= k - 2; j--) { const c = ip.perMin.get(j); if (c?.o && c.u) return { k: j, ...c } } return null }
+  const ouChance = (c: { o?: FRow; u?: FRow } | null) => { const o = midOf(c?.o), u = midOf(c?.u); if (!o || !u) return null; const b = 1 / o + 1 / u; return b < 0.92 || b > 1.1 ? null : (1 / o) / b }
+  const goalsBy = (ip: IP, k: number) => ip.goals.filter(g => g.k <= k).length
+  L.push(`In play: ${ips.length.toLocaleString('en-GB')} matches with minute-by-minute Over/Under 2.5 and Match Odds prices. Goals are worked out from the prices (the Over's chance jumping 12+ points within a minute), so only the first two goals are seen; a third settles the market. Prices in play are delayed on the free key, and goal times are to the nearest minute.`, '')
+
+  // ---------------------------------------------------------------- 2. overshoot after a goal
+  {
+    const rows: (string | number)[][] = []
+    for (const which of [1, 2]) {
+      const rateChg: number[] = [], take: number[] = [], offer: number[] = [], noGoalTake: number[] = []
+      let n = 0
+      for (const ip of ips) {
+        const g = ip.goals[which - 1]
+        if (!g || g.k > 80) continue
+        const next = ip.goals[which]
+        const a0 = at(ip, g.k + 1), a5 = at(ip, g.k + 6)
+        if (!a0 || !a5 || (next && next.k <= a5.k)) continue
+        const p0 = ouChance(a0), p5 = ouChance(a5)
+        if (p0 === null || p5 === null) continue
+        n++
+        const need = 3 - which
+        const left = (k: number) => Math.max(5, 95 - playAt(k))
+        rateChg.push(impliedRate(need, p5) * 90 / left(a5.k) - impliedRate(need, p0) * 90 / left(a0.k))
+        // the trade: back Under as soon as you can after the reopen, close 5 minutes later
+        if (a0.u?.[1] && a5.u?.[3]) take.push(backRet(a0.u[1], a5.u[3]))
+        if (a0.u?.[3]) { const want = a0.u[3]; let filled = false; for (let j = a0.k + 1; j <= a0.k + 3; j++) { const c = ip.perMin.get(j); if ((c?.u?.[1] ?? 0) >= want) { filled = true; break } } if (filled && a5.u?.[3]) offer.push(backRet(want, a5.u[3])) }
+      }
+      // baseline: back Under at minute 30 and 60 with no goal in the last 10 minutes, close 5 later
+      for (const ip of ips) for (const k of [30, 60]) {
+        if (goalsBy(ip, k) !== which - 1 || ip.goals.some(g => g.k > k - 10 && g.k <= k + 5)) continue
+        const a0 = at(ip, k), a5 = at(ip, k + 5)
+        if (a0?.u?.[1] && a5?.u?.[3]) noGoalTake.push(backRet(a0.u[1], a5.u[3]))
+      }
+      rows.push([which === 1 ? 'After the first goal' : 'After the second goal', n.toLocaleString('en-GB'), rateChg.length ? sgn1(avg(rateChg), 2) : '–', rr(take), rr(offer), rr(noGoalTake)])
+    }
+    L.push('### 2. Overshoot after a goal', '',
+      'When the market reopens after a goal, are the first prices too keen on more goals? For each of the first two goals (before minute 80, no further goal in the next 5 minutes): the implied goal rate (goals per 90 left) a minute after the goal against 5 minutes later. A fall means the reopened market overpriced goals. The trade: back Under at the first price after the reopen and close 5 minutes later. The last column is the same trade at a quiet moment with the same number of goals, so you can see how much is ordinary time decay.', '',
+      table(['Goal', 'Goals', 'Implied goal rate, next 5 min (change per 90)', 'Back Under, taking: return', 'Offering: return', 'Same trade, quiet moment: return'], rows), '')
+  }
+
+  // ---------------------------------------------------------------- 3. time decay by game state
+  {
+    const states: { name: string; test: (ip: IP, k: number) => boolean; ks: number[] }[] = [
+      { name: '0 goals, 20 to 30 min', test: (ip, k) => goalsBy(ip, k) === 0, ks: [25] },
+      { name: '0 goals at half-time (45 min)', test: (ip, k) => goalsBy(ip, k) === 0, ks: [50] },
+      { name: '0 goals, 60 to 70 min', test: (ip, k) => goalsBy(ip, k) === 0, ks: [80] },
+      { name: '1 goal, 20 to 30 min', test: (ip, k) => goalsBy(ip, k) === 1, ks: [25] },
+      { name: '1 goal at half-time', test: (ip, k) => goalsBy(ip, k) === 1, ks: [50] },
+      { name: '1 goal, 60 to 70 min', test: (ip, k) => goalsBy(ip, k) === 1, ks: [80] },
+      { name: '1 goal, the favourite behind, 60 to 70 min', test: (ip, k) => goalsBy(ip, k) === 1 && !!ip.preFav && ip.goals[0].side !== null && ip.goals[0].side !== ip.preFav, ks: [80] },
+      { name: '2 goals, 60 to 70 min', test: (ip, k) => goalsBy(ip, k) === 2, ks: [80] },
+      { name: '2 goals, 75 to 85 min', test: (ip, k) => goalsBy(ip, k) === 2, ks: [95] },
+      { name: '2 goals, stoppage time (88+ min)', test: (ip, k) => goalsBy(ip, k) === 2, ks: [104] },
+      { name: '1 goal, stoppage time (88+ min)', test: (ip, k) => goalsBy(ip, k) === 1, ks: [104] },
+    ]
+    const rows: (string | number)[][] = []
+    for (const st of states) {
+      const said: number[] = [], won: number[] = [], bo: number[] = [], bu: number[] = []
+      for (const ip of ips) for (const k of st.ks) {
+        if (!st.test(ip, k) || ip.goals.some(g => g.k > k - 3 && g.k <= k)) continue
+        const a = at(ip, k), p = ouChance(a)
+        if (!a || p === null) continue
+        said.push(p); won.push(ip.overWon ? 1 : 0)
+        if (a.o?.[1]) bo.push(runToEnd(a.o[1], ip.overWon))
+        if (a.u?.[1]) bu.push(runToEnd(a.u[1], !ip.overWon))
+      }
+      if (said.length) rows.push([st.name, said.length.toLocaleString('en-GB'), `${(avg(said) * 100).toFixed(1)}%`, `${(avg(won) * 100).toFixed(1)}%`, rr(bo), rr(bu)])
+    }
+    L.push('### 3. Time decay by game state', '',
+      'Is the Over 2.5 price right at each stage of a match? For each state (clock minutes from kick-off; half-time adds about 15), what the market said the chance of 3+ goals was, how often it happened, and what backing Over (buying gamma) or Under (selling gamma) at the best price on offer returned if left to the end. Where the market is consistently too high or too low in one state, that tells you when to sell gamma and when to buy it.', '',
+      rows.length ? table(['State', 'Matches', 'Market says Over', 'Actually Over', 'Back Over (buy gamma): return', 'Back Under (sell gamma): return'], rows) : 'Not enough matches yet.', '')
+  }
+
+  // ---------------------------------------------------------------- 4. offering in play between goals
+  {
+    const Q = new Map<string, { quotes: number; both: number; one: number; oneRet: number[]; perQuote: number[] }>()
+    const cell = (k: string) => { let c = Q.get(k); if (!c) Q.set(k, c = { quotes: 0, both: 0, one: 0, oneRet: [], perQuote: [] }); return c }
+    for (const ip of ips) for (let k = 5; k <= 100; k += 6) {
+      if (ip.goals.some(g => g.k > k - 4 && g.k <= k) || goalsBy(ip, k) >= 2) continue
+      const a = at(ip, k)
+      const PB = a?.u?.[1], PL = a?.u?.[3]
+      if (!a || !PB || !PL || ticksBetween(PB, PL) !== 1 || PB < 1.05 || PB > 10) continue
+      const half = k <= 47 ? 'first half' : 'second half'
+      for (const model of ['through', 'estimate', 'touch'] as const) {
+        let bF = false, lF = false, ret: number | null = null, cumB = 0, cumL = 0, prev = a.u, endU: FRow | undefined = a.u
+        for (let j = a.k + 1; j <= a.k + 5; j++) {
+          const c = ip.perMin.get(j), u = c?.u
+          if (!u) continue
+          endU = u
+          const goal = ip.goals.some(g => g.k === j)
+          if (model === 'estimate') { if (u[5] === PL && prev?.[3] === PL && u[3] === PL && prev[4] > u[4]) cumB += prev[4] - u[4]; if (u[5] === PB && prev?.[1] === PB && u[1] === PB && prev[2] > u[2]) cumL += prev[2] - u[2] }
+          prev = u
+          // a goal suspends the market: unmatched orders are cancelled, a one-sided position takes the new price
+          if (goal) { if (bF !== lF) ret = bF ? (u[3] ? backRet(PL, u[3]) : -0.5) : (u[1] ? layRet(PB, u[1]) : -0.5); break }
+          if (!bF) bF = (u[1] ?? 0) >= PL || (model === 'estimate' && cumB >= a.u![4] + 2) || (model === 'touch' && u[5] === PL)
+          if (!lF) lF = (!!u[3] && u[3] <= PB) || (model === 'estimate' && cumL >= a.u![2] + 2) || (model === 'touch' && u[5] === PB)
+          if (bF && lF) { ret = backRet(PL, PB); break }
+        }
+        if (ret === null && bF !== lF) ret = bF ? (endU?.[3] ? backRet(PL, endU[3]) : 0) : (endU?.[1] ? layRet(PB, endU[1]) : 0)
+        const c = cell(`${half}|${model}`)
+        c.quotes++
+        if (bF && lF) c.both++; else if (bF || lF) { c.one++; if (ret !== null) c.oneRet.push(ret) }
+        c.perQuote.push(ret ?? 0)
+      }
+    }
+    const rows: (string | number)[][] = []
+    for (const half of ['first half', 'second half']) {
+      const g = (m: string) => Q.get(`${half}|${m}`)
+      const th = g('through'), es = g('estimate'), to = g('touch')
+      if (!th?.quotes) continue
+      const f = (c?: typeof th) => c?.quotes ? `${Math.round(c.both / c.quotes * 100)}% / ${Math.round(c.one / c.quotes * 100)}%` : '–'
+      const pq = (c?: typeof th) => c?.quotes ? rr(c.perQuote) : '–'
+      rows.push([half, th.quotes.toLocaleString('en-GB'), f(th), pq(th), th.oneRet.length ? pct(avg(th.oneRet), 2) : '–', f(es), pq(es), f(to), pq(to)])
+    }
+    L.push('### 4. Offering in play between goals (market making on Under 2.5)', '',
+      'Every 6 minutes in play, with no goal in the last 4 minutes and a one-tick spread on Under 2.5: offer to back Under at the best lay price and offer to lay it at the best back price, for up to 5 minutes. Both filled: you earn the spread. One filled: you hold a position, closed at the price on offer after 5 minutes, or at the reopened price if a goal comes (a goal cancels the unmatched order). Fills judged as in the racing test: through (cautious), estimate (money waiting at your price that vanished while trades were there) and touch (best case). Prices are only recorded once a minute in play, so fills are rough. Returns per £1 per quote, after commission.', '',
+      rows.length ? table(['Half', 'Quotes', 'Through: both / one filled', 'Through: return per quote', 'Through: when only one filled', 'Estimate: both / one filled', 'Estimate: return per quote', 'Touch: both / one filled', 'Touch: return per quote'], rows) : 'Not enough in-play prices yet.', '')
+  }
   return L
 }
 
@@ -2245,6 +2526,22 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
         const at30q = byMin.get(30) ?? byMin.get(31) ?? byMin.get(29)
         const qids = at30q ? [...at30q.entries()].sort((a, b) => a[1].mid - b[1].mid).slice(0, 6).map(([id]) => id) : []
         const tradedAt = (r: RecSnap['runners'][number] | undefined, price: number) => { const t = r?.[6]?.t; if (!t) return null; for (let i = 0; i < t.length; i += 2) if (Math.abs(t[i] - price) < 1e-6) return t[i + 1]; return 0 }
+        // money waiting at a price on your side of the book: a back offer waits with the other backers (the lay
+        // column), a lay offer with the other layers (the back column); top 3 levels where recorded
+        const sizeAt = (r: RecSnap['runners'][number] | undefined, side: 'back' | 'lay', price: number) => {
+          if (!r) return null
+          const lv: [number | null, number][] = side === 'back' ? [[r[3], r[4]]] : [[r[1], r[2]]]
+          const d = r[6]?.d
+          if (d) { if (side === 'back') lv.push([d[4], d[5]], [d[6], d[7]]); else lv.push([d[0], d[1]], [d[2], d[3]]) }
+          for (const [p, sz] of lv) if (p && Math.abs(p - price) < 1e-6) return sz
+          return null
+        }
+        // estimated matching at a price: money waiting there that disappeared while the last trade was at that price
+        const matchedEst = (prev: RecSnap['runners'][number] | undefined, r: RecSnap['runners'][number], side: 'back' | 'lay', price: number) => {
+          if (r[5] !== price) return 0
+          const a = sizeAt(prev, side, price), b = sizeAt(r, side, price)
+          return a !== null && b !== null && a > b ? a - b : 0
+        }
         const backRet = (inP: number, outP: number) => { const g = inP / outP - 1; return g > 0 ? g * (1 - C) : g }
         const layRet = (inP: number, outP: number) => { const g = 1 - inP / outP; return g > 0 ? g * (1 - C) : g }
         for (const id of qids) {
@@ -2264,17 +2561,19 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
             const tB0 = tradedAt(r0, PL), tL0 = tradedAt(r0, PB)
             const hasT = tB0 !== null && tL0 !== null
             if (hasT) qTraded++
-            for (const model of ['through', 'queue', 'touch'] as const) {
+            for (const model of ['through', 'queue', 'estimate', 'touch'] as const) {
               if (model === 'queue' && !hasT) continue
-              let backFill = false, layFill = false, ret: number | null = null, jEnd = i0
+              let backFill = false, layFill = false, ret: number | null = null, jEnd = i0, cumB = 0, cumL = 0, prev = r0
               for (let j = i0 + 1; j < seq.length && seq[j].min >= T - 5; j++) {
                 const r = seq[j].rs.get(id)
                 if (!r) continue
                 jEnd = j
+                if (model === 'estimate') { cumB += matchedEst(prev, r, 'back', PL); cumL += matchedEst(prev, r, 'lay', PB) }
+                prev = r
                 const tB = tradedAt(r, PL), tL = tradedAt(r, PB)
                 const thruB = (r[1] ?? 0) >= PL, thruL = !!r[3] && r[3] <= PB
-                if (!backFill) backFill = thruB || (model === 'queue' && tB !== null && tB - tB0! >= qB + 2) || (model === 'touch' && (r[5] === PL || (tB !== null && tB0 !== null && tB > tB0)))
-                if (!layFill) layFill = thruL || (model === 'queue' && tL !== null && tL - tL0! >= qL + 2) || (model === 'touch' && (r[5] === PB || (tL !== null && tL0 !== null && tL > tL0)))
+                if (!backFill) backFill = thruB || (model === 'queue' && tB !== null && tB - tB0! >= qB + 2) || (model === 'estimate' && cumB >= qB + 2) || (model === 'touch' && (r[5] === PL || (tB !== null && tB0 !== null && tB > tB0)))
+                if (!layFill) layFill = thruL || (model === 'queue' && tL !== null && tL - tL0! >= qL + 2) || (model === 'estimate' && cumL >= qL + 2) || (model === 'touch' && (r[5] === PB || (tL !== null && tL0 !== null && tL > tL0)))
                 if (backFill && layFill) { ret = backRet(PL, PB); break }
                 // one side filled: stop out if the price has moved 2 ticks against the position
                 const midNow = r[1] && r[3] ? tickIndex(ladderMid(r[1], r[3])) : null
@@ -2321,15 +2620,19 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
             const ahead = level === 'improve' ? 0 : level === 'join' ? (side === 'back' ? r0[4] : r0[2])
               : d ? (side === 'back' ? (Math.abs(d[4] - P) < 1e-6 ? d[5] : null) : (Math.abs(d[0] - P) < 1e-6 ? d[1] : null)) : null
             const t0 = tradedAt(r0, P)
-            for (const model of ['through', 'queue', 'touch'] as const) {
+            const aheadEst = level === 'improve' ? 0 : sizeAt(r0, side, P)
+            for (const model of ['through', 'queue', 'estimate', 'touch'] as const) {
               if (model === 'queue' && (t0 === null || ahead === null)) continue
-              let fillMin: number | null = null, fillIdx = -1
+              if (model === 'estimate' && aheadEst === null) continue
+              let fillMin: number | null = null, fillIdx = -1, cum = 0, prev = r0
               for (let j = i0 + 1; j < seq.length && seq[j].min >= T - 10; j++) {
                 const r = seq[j].rs.get(id)
                 if (!r) continue
+                if (model === 'estimate') cum += matchedEst(prev, r, side, P)
+                prev = r
                 const tr = tradedAt(r, P)
                 const thru = side === 'back' ? (r[1] ?? 0) >= P : !!r[3] && r[3] <= P
-                const hit = thru || (model === 'queue' && tr !== null && tr - t0! >= ahead! + 2) || (model === 'touch' && (r[5] === P || (tr !== null && t0 !== null && tr > t0)))
+                const hit = thru || (model === 'queue' && tr !== null && tr - t0! >= ahead! + 2) || (model === 'estimate' && cum >= aheadEst! + 2) || (model === 'touch' && (r[5] === P || (tr !== null && t0 !== null && tr > t0)))
                 if (hit) { fillMin = T - seq[j].min; fillIdx = j; break }
               }
               const c = fCell(`${band}|${quiet}|${level}|${model}`)
@@ -2500,4 +2803,4 @@ function resultsBlock(what: string, found: Found[], tested: number, trading: boo
 
 if (process.env.SCOUT_NO_MAIN !== '1') main().then(() => process.exit(0), e => { log.error('Scout stopped:', errText(e)); process.exit(1) })
 
-export { recordingsStudy, tennisSwings, tennisInPlay, favouriteTrading, rangeSection, rangeStats, RANGE_T, footballOptions, impliedRate, poisAtLeast, marketEvents, wholeMarketSection, newMarketObs, stakingPlans }
+export { recordingsStudy, footballRecordings, tennisSwings, tennisInPlay, favouriteTrading, rangeSection, rangeStats, RANGE_T, footballOptions, impliedRate, poisAtLeast, marketEvents, wholeMarketSection, newMarketObs, stakingPlans }

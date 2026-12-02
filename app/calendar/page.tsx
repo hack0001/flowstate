@@ -233,6 +233,22 @@ function CalendarPageInner() {
       return next
     })
   }
+  // Click a layer's name to open a scrollable list of its upcoming events (next 12 months).
+  const [openLayer, setOpenLayer] = useState<string | null>(null)
+  const [openLayerEvents, setOpenLayerEvents] = useState<GEvent[] | null>(null)
+  useEffect(() => {
+    if (!openLayer) { setOpenLayerEvents(null); return }
+    setOpenLayerEvents(null)
+    let cancelled = false
+    const to = toDateStr(new Date(Date.now() + 365 * 86400000))
+    fetch(`/api/calendar-layers?from=${todayStr}&to=${to}&layers=${encodeURIComponent(openLayer)}`)
+      .then(r => r.json()).then((d: { events?: GEvent[] }) => {
+        if (cancelled) return
+        setOpenLayerEvents([...(d.events ?? [])].sort((a, b) => a.date.localeCompare(b.date) || (a.startMin ?? -1) - (b.startMin ?? -1)))
+      }).catch(() => { if (!cancelled) setOpenLayerEvents([]) })
+    return () => { cancelled = true }
+  }, [openLayer, todayStr])
+
   const layersOnKey = layerList.filter(l => !layerOff.includes(l.id)).map(l => l.id).join(',')
   useEffect(() => {
     if (!layersOnKey) { setLayerByDate({}); setLayerErrs({}); return }
@@ -929,11 +945,17 @@ function CalendarPageInner() {
           {layerList.map(l => {
             const on = !layerOff.includes(l.id)
             return (
-              <button key={l.id} type="button" onClick={() => toggleLayer(l.id)} title={layerErrs[l.id] ?? (on ? 'Click to hide' : 'Click to show')}
-                style={{ display:'flex', alignItems:'center', gap:'0.3rem', padding:'0.2rem 0.6rem', borderRadius:'9999px', cursor:'pointer', fontFamily:'inherit', fontSize:'0.68rem', fontWeight:600,
-                  background: on ? l.color+'22' : 'transparent', border:'1px solid '+(layerErrs[l.id] && on ? C.red : on ? l.color+'88' : C.border), color: on ? l.color : C.muted }}>
-                <span style={{ width:7, height:7, borderRadius:'50%', background: on ? l.color : C.muted }} />{l.name}{layerErrs[l.id] && on ? ' ⚠' : ''}
-              </button>
+              <div key={l.id} style={{ display:'flex', alignItems:'center', borderRadius:'9999px', overflow:'hidden', fontSize:'0.68rem', fontWeight:600,
+                background: on ? l.color+'22' : 'transparent', border:'1px solid '+(layerErrs[l.id] && on ? C.red : on ? l.color+'88' : C.border), outline: openLayer === l.id ? '2px solid '+l.color : 'none' }}>
+                <button type="button" onClick={() => toggleLayer(l.id)} title={on ? 'Hide on calendar' : 'Show on calendar'}
+                  style={{ display:'flex', alignItems:'center', padding:'0.25rem 0.35rem 0.25rem 0.55rem', background:'none', border:'none', cursor:'pointer' }}>
+                  <span style={{ width:9, height:9, borderRadius:'50%', background: on ? l.color : 'transparent', border:'1px solid '+(on ? l.color : C.muted) }} />
+                </button>
+                <button type="button" onClick={() => setOpenLayer(openLayer === l.id ? null : l.id)} title={layerErrs[l.id] ?? 'Show its events'}
+                  style={{ padding:'0.25rem 0.65rem 0.25rem 0.1rem', background:'none', border:'none', cursor:'pointer', fontFamily:'inherit', fontSize:'inherit', fontWeight:'inherit', color: on ? l.color : C.muted }}>
+                  {l.name}{layerErrs[l.id] && on ? ' ⚠' : ''}
+                </button>
+              </div>
             )
           })}
         </div>
@@ -1309,6 +1331,43 @@ function CalendarPageInner() {
       {/* Reminder form modal */}
       {<ReminderModal showReminderModal={showReminderModal} setShowReminderModal={setShowReminderModal} setEditingReminder={setEditingReminder} reminderDraft={reminderDraft} editingReminder={editingReminder} setReminderDraft={setReminderDraft} saveReminder={saveReminder} deleteReminder={deleteReminder} />}
 
+      {openLayer && (() => {
+        const info = layerList.find(l => l.id === openLayer)
+        const evs = openLayerEvents
+        const groups: Record<string, GEvent[]> = {}
+        for (const e of evs ?? []) (groups[e.date.slice(0, 7)] ??= []).push(e)
+        return (
+          <aside style={{ position:'fixed', top:0, right:0, bottom:0, width:'320px', maxWidth:'92vw', zIndex:45, background:C.card, borderLeft:'1px solid '+C.border, display:'flex', flexDirection:'column', boxShadow:'-8px 0 24px rgba(0,0,0,0.4)' }}>
+            <div style={{ display:'flex', alignItems:'center', gap:'0.5rem', padding:'0.85rem 1rem', borderBottom:'1px solid '+C.border }}>
+              <span style={{ width:10, height:10, borderRadius:'50%', background:info?.color ?? C.cyan }} />
+              <span style={{ flex:1, fontWeight:800, fontSize:'0.9rem', color:C.text }}>{info?.name ?? 'Layer'}</span>
+              <span style={{ fontSize:'0.65rem', color:C.muted }}>{evs ? evs.length + ' coming up' : ''}</span>
+              <button onClick={() => setOpenLayer(null)} aria-label="Close" style={{ background:'none', border:'none', color:C.sec, cursor:'pointer', fontSize:'1.2rem', lineHeight:1 }}>&times;</button>
+            </div>
+            <div style={{ flex:1, overflowY:'auto', padding:'0.5rem 0.75rem 1rem' }}>
+              {evs === null && <p style={{ color:C.muted, fontSize:'0.78rem' }}>Loading…</p>}
+              {evs && evs.length === 0 && <p style={{ color:C.muted, fontSize:'0.78rem' }}>{layerErrs[openLayer] ?? 'Nothing coming up in the next 12 months.'}</p>}
+              {Object.entries(groups).map(([ym, list]) => (
+                <div key={ym}>
+                  <p style={{ margin:'0.8rem 0 0.3rem', fontSize:'0.6rem', fontWeight:800, letterSpacing:'0.1em', textTransform:'uppercase', color:C.muted }}>
+                    {new Date(ym + '-01T12:00:00').toLocaleDateString('en-GB', { month:'long', year:'numeric' })}
+                  </p>
+                  {list.map(e => (
+                    <button key={e.id} onClick={() => setWeekStart(centeredStart(new Date(e.date + 'T12:00:00'), viewDays))} title="Jump to this day"
+                      style={{ display:'flex', gap:'0.6rem', width:'100%', textAlign:'left', padding:'0.4rem 0.45rem', marginBottom:'0.15rem', background:'transparent', border:'1px solid transparent', borderRadius:'0.5rem', cursor:'pointer', fontFamily:'inherit' }}>
+                      <span style={{ flexShrink:0, width:'3.4rem', fontSize:'0.68rem', fontWeight:700, color:info?.color ?? C.cyan }}>
+                        {new Date(e.date + 'T12:00:00').toLocaleDateString('en-GB', { weekday:'short', day:'numeric' })}
+                        {!e.allDay && e.startMin !== null && <span style={{ display:'block', fontWeight:500, color:C.muted }}>{minutesToHHMM(e.startMin)}</span>}
+                      </span>
+                      <span style={{ flex:1, minWidth:0, fontSize:'0.76rem', color:C.text, lineHeight:1.3, overflowWrap:'anywhere' }}>{e.title}</span>
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </aside>
+        )
+      })()}
       {editingGcal && <GcalEventModal key={editingGcal.id} event={editingGcal} onSave={p => saveGcal(editingGcal, p)} onDelete={() => deleteGcal(editingGcal)} onImport={() => importGcal(editingGcal)} onClose={() => setEditingGcal(null)} />}
 
       {/* Hover tooltip — full schedule item, fixed-position so the day column's own overflow can't clip it */}
