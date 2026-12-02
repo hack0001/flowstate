@@ -260,3 +260,18 @@ export async function searchEvents(q: string): Promise<(GcalEvent & { cal: strin
   }))
   return out.sort((a, b) => a.date.localeCompare(b.date)).slice(0, 60)
 }
+
+/** Diagnostic: create a throw-away event with a popup alert on the primary calendar, then delete it. Throws Google's own error if writing is refused. */
+export async function testWriteAccess(): Promise<void> {
+  const start = new Date(Date.now() + 3600_000)
+  const fmt = (d: Date) => d.toISOString().slice(0, 19) + 'Z'
+  const res = await gfetch('/events', { method: 'POST', body: JSON.stringify({
+    summary: 'FlowState connection test (auto-deleted)',
+    start: { dateTime: fmt(start) }, end: { dateTime: fmt(new Date(start.getTime() + 900_000)) },
+    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 0 }] },
+    extendedProperties: { private: { flowstate: '1' } },
+  }) })
+  if (!res.ok) await fail(res, 'write test')
+  const id = (await res.json()).id as string
+  await deleteEvent(id)
+}

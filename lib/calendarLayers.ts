@@ -1,7 +1,7 @@
 import { listCalendars, listCalendarEvents, type GcalEvent } from '@/lib/googleCalendar'
 
 // Optional read-only "layers" shown on the FlowState calendar, each switchable on/off.
-//   liverpool   fixtures (Premier League + Champions League) from fixturedownload.com's free feed
+//   liverpool   every fixture (league, Europe, both cups) from the public Google "Liverpool" calendar, with a league+UCL feed as backup
 //   uk          UK bank holidays (gov.uk, England & Wales)
 //   christian   Google's public "Christian Holidays" calendar
 //   birthdays   Google's Birthdays calendar (from your contacts)
@@ -34,6 +34,18 @@ const dateIn = (d: Date, tz: string) => d.toLocaleDateString('en-CA', { timeZone
 const minIn = (d: Date, tz: string) => {
   const [h, m] = d.toLocaleTimeString('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false }).split(':').map(Number)
   return (h % 24) * 60 + m
+}
+
+// Public Google calendar of ALL Liverpool fixtures (Premier League, Champions League, FA Cup, League Cup ...).
+// It is the same one subscribed in Google Calendar; public calendars can be read by id. If Google can't
+// serve it we fall back to fixturedownload.com's league + Champions League feed (no domestic cups).
+const LFC_CALENDAR_ID = 'dpqj0f4137m5brcrar1jn1vs64@group.calendar.google.com'
+async function liverpoolAll(from: string, to: string): Promise<GcalEvent[]> {
+  try {
+    const ev = await listCalendarEvents(LFC_CALENDAR_ID, from, to)
+    if (ev.length > 0) return ev.map(e => ({ ...e, title: '⚽ ' + e.title.replace(/^⚽\s*/, '') }))
+  } catch { /* fall through to the feed */ }
+  return liverpool(from, to)
 }
 
 async function liverpool(from: string, to: string): Promise<GcalEvent[]> {
@@ -80,7 +92,7 @@ async function birthdays(from: string, to: string): Promise<GcalEvent[]> {
 }
 
 export async function layerEvents(layer: string, from: string, to: string): Promise<GcalEvent[]> {
-  if (layer === 'liverpool') return liverpool(from, to)
+  if (layer === 'liverpool') return liverpoolAll(from, to)
   if (layer === 'uk') return ukHolidays(from, to)
   if (layer === 'christian') return listCalendarEvents(CHRISTIAN_ID, from, to)
   if (layer === 'birthdays') return birthdays(from, to)
