@@ -44,7 +44,9 @@ export async function GET(req: NextRequest) {
         }
       } catch (e) { icloud.error = e instanceof Error ? e.message : 'failed' }
     }
-    return NextResponse.json({ ...out, icloud })
+    const e = process.env
+    const notify = { NTFY_TOPIC: !!e.NTFY_TOPIC, NTFY_TOKEN: !!e.NTFY_TOKEN, CRON_SECRET: !!e.CRON_SECRET, GOOGLE_CHAT_WEBHOOK: !!e.GOOGLE_CHAT_WEBHOOK, vercelEnv: e.VERCEL_ENV ?? null }
+    return NextResponse.json({ ...out, icloud, notify })
   }
   const search = q.get('search')?.trim()
   if (search) {

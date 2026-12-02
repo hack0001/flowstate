@@ -240,8 +240,9 @@ function CalendarPageInner() {
   async function runDiag() {
     setDiag('Checking…')
     try {
-      const d = await fetch('/api/calendar-layers?diagnose=1').then(r => r.json()) as { account: string | null; calendars: { name: string; id: string; role?: string; hidden?: boolean; next90?: string }[]; calendarError?: string; writeTest?: string; missingColumns: string[]; icloud?: { configured: boolean; calendars: { name: string; next90?: string }[]; error?: string } }
+      const d = await fetch('/api/calendar-layers?diagnose=1').then(r => r.json()) as { account: string | null; calendars: { name: string; id: string; role?: string; hidden?: boolean; next90?: string }[]; calendarError?: string; writeTest?: string; missingColumns: string[]; icloud?: { configured: boolean; calendars: { name: string; next90?: string }[]; error?: string }; notify?: Record<string, boolean | string | null> }
       setDiag([
+        d.notify ? 'Phone notifications — server sees (' + (d.notify.vercelEnv ?? 'local') + '): ' + ['NTFY_TOPIC', 'NTFY_TOKEN', 'CRON_SECRET'].map(k => k + ' ' + (d.notify![k] ? '✓' : '✗ MISSING')).join(', ') : '',
         !d.icloud?.configured ? 'iCloud: NOT CONNECTED — the server has no ICLOUD_APPLE_ID / ICLOUD_APP_PASSWORD (add both in Vercel for Production, then redeploy).'
           : d.icloud.error ? 'iCloud: FAILED — ' + d.icloud.error
           : 'iCloud calendars (' + d.icloud.calendars.length + '):\n' + d.icloud.calendars.map(c => ' • ' + c.name + (c.next90 ? ' — ' + c.next90 : '')).join('\n'),
@@ -249,8 +250,16 @@ function CalendarPageInner() {
         d.calendarError ? 'Calendar access FAILED: ' + d.calendarError : 'Calendars it can see (' + d.calendars.length + '):\n' + d.calendars.map(c => ' • ' + c.name + (c.role ? ' [' + c.role + ']' : '') + (c.hidden ? ' (hidden)' : '') + (c.next90 ? ' — ' + c.next90 : '')).join('\n'),
         'Write test: ' + (d.writeTest ?? 'not run'),
         d.missingColumns.length ? 'MISSING database columns (run migrations 064 / 065): ' + d.missingColumns.join(', ') : 'Database columns for alerts: all present',
-      ].join('\n\n'))
+      ].filter(Boolean).join('\n\n'))
     } catch { setDiag('Check failed — is the app deployed?') }
+  }
+  const [testMsg, setTestMsg] = useState<string | null>(null)
+  async function sendTestNotification() {
+    setTestMsg('Sending…')
+    try {
+      const r = await fetch('/api/cron/morning-summary'), d = await r.json() as { ok?: boolean; sent?: string[]; failed?: string[]; error?: string }
+      setTestMsg(r.ok && d.ok ? 'Sent (' + (d.sent ?? []).join(', ') + ')' + (d.failed?.length ? ' — failed: ' + d.failed.join(', ') : '') + '. Check your phone.' : 'Failed: ' + (d.error ?? r.status))
+    } catch { setTestMsg('Failed: could not reach the server') }
   }
 
   // ---- Search: tasks, reminders, habit blocks, every Google calendar, Liverpool fixtures, UK holidays ----
@@ -1503,6 +1512,8 @@ function CalendarPageInner() {
           <h2 style={{ margin:'0 0 0.8rem', fontSize:'1rem', fontWeight:800, color:C.text }}>Google connection check</h2>
           <pre style={{ margin:0, whiteSpace:'pre-wrap', overflowWrap:'anywhere', fontFamily:'inherit', fontSize:'0.78rem', color:C.sec, lineHeight:1.5 }}>{diag}</pre>
           <button onClick={pushAllToGoogle} disabled={syncingAll} style={{ marginTop:'1rem', padding:'0.5rem 1rem', background:GCAL_COLOR, border:'none', borderRadius:'0.5rem', color:'#001', fontWeight:800, cursor:'pointer', fontFamily:'inherit', fontSize:'0.78rem', opacity:syncingAll?0.6:1 }}>{syncingAll ? 'Pushing…' : 'Push all alerts to Google now'}</button>
+          <button onClick={sendTestNotification} style={{ marginTop:'1rem', marginLeft:'0.5rem', padding:'0.5rem 1rem', background:'transparent', border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.text, fontWeight:800, cursor:'pointer', fontFamily:'inherit', fontSize:'0.78rem' }}>Send test notification</button>
+          {testMsg && <p style={{ margin:'0.6rem 0 0', fontSize:'0.78rem', color:C.sec, overflowWrap:'anywhere' }}>{testMsg}</p>}
           {syncMsgAll && <pre style={{ margin:'0.8rem 0 0', whiteSpace:'pre-wrap', overflowWrap:'anywhere', fontFamily:'inherit', fontSize:'0.76rem', color:C.green, lineHeight:1.5 }}>{syncMsgAll}</pre>}
         </Modal>
       )}
