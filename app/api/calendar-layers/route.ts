@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/supabaseServer'
 import { availableLayers, layerEvents } from '@/lib/calendarLayers'
-import { listCalendars, searchEvents, testWriteAccess } from '@/lib/googleCalendar'
+import { listCalendars, listCalendarEvents, searchEvents, testWriteAccess } from '@/lib/googleCalendar'
 
 // GET ?list=1                              -> which layers exist (fixed ones + your other Google calendars)
 // GET ?from=..&to=..&layers=a,b,cal:<id>   -> read-only events for those layers, tagged with layer id
@@ -14,9 +14,17 @@ export async function GET(req: NextRequest) {
   const q = req.nextUrl.searchParams
   if (q.get('diagnose')) {
     // Which Google account FlowState reads, which calendars it can see, and whether the alert columns exist.
-    const out: { account: string | null; calendars: { name: string; id: string; role?: string; hidden?: boolean }[]; calendarError?: string; writeTest?: string; missingColumns: string[] } =
+    const out: { account: string | null; calendars: { name: string; id: string; role?: string; hidden?: boolean; next90?: string }[]; calendarError?: string; writeTest?: string; missingColumns: string[] } =
       { account: process.env.GOOGLE_WORKSPACE_IMPERSONATE_EMAIL ?? null, calendars: [], missingColumns: [] }
-    try { out.calendars = (await listCalendars()).map(c => ({ name: c.name, id: c.id, role: c.role, hidden: c.hidden })) }
+    try {
+      out.calendars = (await listCalendars()).map(c => ({ name: c.name, id: c.id, role: c.role, hidden: c.hidden }))
+      // Can we actually READ each calendar's events? Count the next 90 days.
+      const from = new Date().toISOString().slice(0, 10), to = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10)
+      await Promise.all(out.calendars.map(async c => {
+        try { c.next90 = (await listCalendarEvents(c.id, from, to)).length + ' events in the next 90 days' }
+        catch (e) { c.next90 = 'CANNOT READ: ' + (e instanceof Error ? e.message.slice(0, 140) : 'error') }
+      }))
+    }
     catch (e) { out.calendarError = e instanceof Error ? e.message : 'failed' }
     try { await testWriteAccess(); out.writeTest = 'OK - FlowState can create events with phone alerts (a test event was created and removed)' }
     catch (e) { out.writeTest = 'FAILED: ' + (e instanceof Error ? e.message : 'unknown error') }

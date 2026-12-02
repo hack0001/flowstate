@@ -240,10 +240,10 @@ function CalendarPageInner() {
   async function runDiag() {
     setDiag('Checking…')
     try {
-      const d = await fetch('/api/calendar-layers?diagnose=1').then(r => r.json()) as { account: string | null; calendars: { name: string; id: string; role?: string; hidden?: boolean }[]; calendarError?: string; writeTest?: string; missingColumns: string[] }
+      const d = await fetch('/api/calendar-layers?diagnose=1').then(r => r.json()) as { account: string | null; calendars: { name: string; id: string; role?: string; hidden?: boolean; next90?: string }[]; calendarError?: string; writeTest?: string; missingColumns: string[] }
       setDiag([
         'Google account FlowState reads: ' + (d.account ?? 'not set'),
-        d.calendarError ? 'Calendar access FAILED: ' + d.calendarError : 'Calendars it can see (' + d.calendars.length + '):\n' + d.calendars.map(c => ' • ' + c.name + (c.role ? ' [' + c.role + ']' : '') + (c.hidden ? ' (hidden)' : '')).join('\n'),
+        d.calendarError ? 'Calendar access FAILED: ' + d.calendarError : 'Calendars it can see (' + d.calendars.length + '):\n' + d.calendars.map(c => ' • ' + c.name + (c.role ? ' [' + c.role + ']' : '') + (c.hidden ? ' (hidden)' : '') + (c.next90 ? ' — ' + c.next90 : '')).join('\n'),
         'Write test: ' + (d.writeTest ?? 'not run'),
         d.missingColumns.length ? 'MISSING database columns (run migrations 064 / 065): ' + d.missingColumns.join(', ') : 'Database columns for alerts: all present',
       ].join('\n\n'))
