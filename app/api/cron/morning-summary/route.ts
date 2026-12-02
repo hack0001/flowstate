@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import crypto from 'crypto'
-import { createSupabaseServiceClient } from '@/lib/supabaseServer'
+import { createSupabaseServiceClient, requireUser } from '@/lib/supabaseServer'
 import { reminderOccursOn, fetchRemindersRow } from '@/lib/reminders'
 import { listEvents } from '@/lib/googleCalendar'
 import { layerEvents } from '@/lib/calendarLayers'
@@ -24,7 +24,11 @@ function authorised(req: NextRequest): boolean {
 const hhmm = (m: number) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0')
 
 export async function GET(req: NextRequest) {
-  if (!authorised(req)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  // Vercel Cron sends the bearer secret; you can also test by opening the URL while logged in to FlowState.
+  if (!authorised(req)) {
+    const user = await requireUser()
+    if (!user.ok) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
   const topic = process.env.NTFY_TOPIC
   const chatHook = process.env.GOOGLE_CHAT_WEBHOOK
   const dry = req.nextUrl.searchParams.get('dry') === '1'
