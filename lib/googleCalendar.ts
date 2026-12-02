@@ -95,14 +95,14 @@ export async function deleteEvent(eventId: string): Promise<void> {
   if (!res.ok && res.status !== 404 && res.status !== 410) await fail(res, 'delete')
 }
 
-export type CalendarInfo = { id: string; name: string; color: string; primary: boolean }
+export type CalendarInfo = { id: string; name: string; color: string; primary: boolean; role?: string; hidden?: boolean }
 
 /** Every calendar on the account (own, subscribed, shared) -- family, work, home, birthdays, holidays... */
 export async function listCalendars(): Promise<CalendarInfo[]> {
-  const res = await gfetch('/users/me/calendarList?minAccessRole=reader&maxResults=100', {}, true, BASE)
+  const res = await gfetch('/users/me/calendarList?minAccessRole=reader&showHidden=true&maxResults=100', {}, true, BASE)
   if (!res.ok) await fail(res, 'calendar list')
   const data = await res.json() as { items?: any[] }
-  return (data.items ?? []).map(c => ({ id: c.id as string, name: (c.summaryOverride ?? c.summary ?? c.id) as string, color: (c.backgroundColor ?? '#4d9fff') as string, primary: !!c.primary }))
+  return (data.items ?? []).map(c => ({ id: c.id as string, name: (c.summaryOverride ?? c.summary ?? c.id) as string, color: (c.backgroundColor ?? '#4d9fff') as string, primary: !!c.primary, role: c.accessRole as string, hidden: !!c.hidden }))
 }
 
 /** Read-only events from ANY calendar id (also works for Google's public holiday / birthday calendars). */

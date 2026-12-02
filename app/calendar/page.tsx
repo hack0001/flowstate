@@ -235,6 +235,20 @@ function CalendarPageInner() {
       return next
     })
   }
+  // "Check" button: shows which Google account FlowState reads, every calendar it can see, and missing DB columns.
+  const [diag, setDiag] = useState<string | null>(null)
+  async function runDiag() {
+    setDiag('Checking…')
+    try {
+      const d = await fetch('/api/calendar-layers?diagnose=1').then(r => r.json()) as { account: string | null; calendars: { name: string; id: string; role?: string; hidden?: boolean }[]; calendarError?: string; missingColumns: string[] }
+      setDiag([
+        'Google account FlowState reads: ' + (d.account ?? 'not set'),
+        d.calendarError ? 'Calendar access FAILED: ' + d.calendarError : 'Calendars it can see (' + d.calendars.length + '):\n' + d.calendars.map(c => ' • ' + c.name + (c.role ? ' [' + c.role + ']' : '') + (c.hidden ? ' (hidden)' : '')).join('\n'),
+        d.missingColumns.length ? 'MISSING database columns (run migrations 064 / 065): ' + d.missingColumns.join(', ') : 'Database columns for alerts: all present',
+      ].join('\n\n'))
+    } catch { setDiag('Check failed — is the app deployed?') }
+  }
+
   // Manual birthdays: saved as a yearly reminder (🎂), so they repeat every year and show on the calendar + Home.
   const [showBday, setShowBday] = useState(false)
   const [bdayName, setBdayName] = useState('')
@@ -1002,6 +1016,7 @@ function CalendarPageInner() {
             )
           })}
           <button type="button" onClick={() => setShowBday(true)} style={{ padding:'0.25rem 0.7rem', borderRadius:'9999px', cursor:'pointer', fontFamily:'inherit', fontSize:'0.68rem', fontWeight:700, background:'rgba(236,72,153,0.12)', border:'1px solid rgba(236,72,153,0.5)', color:'#ec4899' }}>🎂 Add birthday</button>
+          <button type="button" onClick={runDiag} title="Which Google calendars can FlowState see?" style={{ padding:'0.25rem 0.7rem', borderRadius:'9999px', cursor:'pointer', fontFamily:'inherit', fontSize:'0.68rem', fontWeight:600, background:'transparent', border:'1px solid '+C.border, color:C.sec }}>Check connection</button>
         </div>
       )}
       {gcalOn && gcalErr && (
@@ -1412,6 +1427,12 @@ function CalendarPageInner() {
           </aside>
         )
       })()}
+      {diag && (
+        <Modal onClose={() => setDiag(null)} maxWidth="34rem">
+          <h2 style={{ margin:'0 0 0.8rem', fontSize:'1rem', fontWeight:800, color:C.text }}>Google connection check</h2>
+          <pre style={{ margin:0, whiteSpace:'pre-wrap', overflowWrap:'anywhere', fontFamily:'inherit', fontSize:'0.78rem', color:C.sec, lineHeight:1.5 }}>{diag}</pre>
+        </Modal>
+      )}
       {showBday && (
         <Modal onClose={() => setShowBday(false)} maxWidth="22rem">
           <h2 style={{ margin:'0 0 0.8rem', fontSize:'1rem', fontWeight:800, color:C.text }}>🎂 Add birthday</h2>

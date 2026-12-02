@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/supabaseServer'
 import { availableLayers, layerEvents } from '@/lib/calendarLayers'
+import { listCalendars } from '@/lib/googleCalendar'
 
 // GET ?list=1                              -> which layers exist (fixed ones + your other Google calendars)
 // GET ?from=..&to=..&layers=a,b,cal:<id>   -> read-only events for those layers, tagged with layer id
@@ -11,6 +12,18 @@ export async function GET(req: NextRequest) {
   const auth = await requireUser()
   if (!auth.ok) return auth.response
   const q = req.nextUrl.searchParams
+  if (q.get('diagnose')) {
+    // Which Google account FlowState reads, which calendars it can see, and whether the alert columns exist.
+    const out: { account: string | null; calendars: { name: string; id: string; role?: string; hidden?: boolean }[]; calendarError?: string; missingColumns: string[] } =
+      { account: process.env.GOOGLE_WORKSPACE_IMPERSONATE_EMAIL ?? null, calendars: [], missingColumns: [] }
+    try { out.calendars = (await listCalendars()).map(c => ({ name: c.name, id: c.id, role: c.role, hidden: c.hidden })) }
+    catch (e) { out.calendarError = e instanceof Error ? e.message : 'failed' }
+    for (const [table, col] of [['reminders', 'alert_min'], ['reminders', 'google_event_id'], ['master_tasks', 'alert_min'], ['habit_blocks', 'alert_min'], ['habit_blocks', 'google_event_id']]) {
+      const { error } = await auth.supabase.from(table).select(col).limit(1)
+      if (error) out.missingColumns.push(table + '.' + col)
+    }
+    return NextResponse.json(out)
+  }
   if (q.get('list')) return NextResponse.json(await availableLayers())
   const from = q.get('from') ?? '', to = q.get('to') ?? ''
   if (!DATE.test(from) || !DATE.test(to)) return NextResponse.json({ error: 'Bad date range.' }, { status: 400 })
