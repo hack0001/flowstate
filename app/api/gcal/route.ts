@@ -42,6 +42,31 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  // Push everything that should be in Google but isn't (or refresh it): reminders + habit blocks with an alert,
+  // and upcoming timed tasks. Returns counts plus the first error per kind.
+  if (body.action === 'sync-all') {
+    const res = { reminders: 0, habits: 0, tasks: 0, errors: [] as string[] }
+    const db = auth.supabase
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' })
+    const { data: rems } = await db.from('reminders').select('*').not('alert_min', 'is', null)
+    for (const r of rems ?? []) {
+      try { const id = await upsertReminderEvent(r); if (id) { res.reminders++; if (id !== r.google_event_id) await db.from('reminders').update({ google_event_id: id }).eq('id', r.id) } }
+      catch (e) { if (res.errors.length < 3) res.errors.push('reminder "' + r.title + '": ' + (e instanceof Error ? e.message.slice(0, 160) : 'failed')) }
+    }
+    const { data: habs } = await db.from('habit_blocks').select('*').not('alert_min', 'is', null)
+    for (const h of habs ?? []) {
+      try { const id = await upsertHabitEvent(h); if (id) { res.habits++; if (id !== h.google_event_id) await db.from('habit_blocks').update({ google_event_id: id }).eq('id', h.id) } }
+      catch (e) { if (res.errors.length < 3) res.errors.push('habit "' + h.title + '": ' + (e instanceof Error ? e.message.slice(0, 160) : 'failed')) }
+    }
+    const { data: tasks } = await db.from('master_tasks').select('*').gte('due_date', today).neq('status', 'Done').neq('archived', true).not('start_time', 'is', null).limit(100)
+    for (const t of tasks ?? []) {
+      if (t.no_google_sync) continue
+      try { const id = await upsertTaskEvent(t); if (id) { res.tasks++; if (id !== t.google_event_id) await db.from('master_tasks').update({ google_event_id: id }).eq('id', t.id) } }
+      catch (e) { if (res.errors.length < 3) res.errors.push('task "' + t.title + '": ' + (e instanceof Error ? e.message.slice(0, 160) : 'failed')) }
+    }
+    return NextResponse.json({ ok: true, ...res })
+  }
+
   // Habit blocks: { action:'push-habit' | 'remove-habit', habitId }
   if (body.action === 'push-habit' || body.action === 'remove-habit') {
     if (!body.habitId) return NextResponse.json({ error: 'Missing habitId.' }, { status: 400 })

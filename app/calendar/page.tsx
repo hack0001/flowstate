@@ -282,6 +282,17 @@ function CalendarPageInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchQ])
 
+  const [syncingAll, setSyncingAll] = useState(false)
+  const [syncMsgAll, setSyncMsgAll] = useState<string | null>(null)
+  async function pushAllToGoogle() {
+    setSyncingAll(true); setSyncMsgAll(null)
+    try {
+      const d = await fetch('/api/gcal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'sync-all' }) }).then(r => r.json()) as { ok?: boolean; error?: string; reminders?: number; habits?: number; tasks?: number; errors?: string[] }
+      setSyncMsgAll(d.ok ? `Pushed ${d.reminders} reminder(s), ${d.habits} habit block(s), ${d.tasks} timed task(s) to Google Calendar.` + (d.errors?.length ? '\nErrors:\n' + d.errors.join('\n') : (d.reminders ?? 0) + (d.habits ?? 0) + (d.tasks ?? 0) === 0 ? '\nNothing to push: no reminder or habit block has a phone alert set yet, and no future task has a start time.' : '') : 'Failed: ' + (d.error ?? 'unknown'))
+    } catch { setSyncMsgAll('Failed: could not reach the server.') }
+    setSyncingAll(false)
+  }
+
   // Manual birthdays: saved as a yearly reminder (🎂), so they repeat every year and show on the calendar + Home.
   const [showBday, setShowBday] = useState(false)
   const [bdayName, setBdayName] = useState('')
@@ -1487,6 +1498,8 @@ function CalendarPageInner() {
         <Modal onClose={() => setDiag(null)} maxWidth="34rem">
           <h2 style={{ margin:'0 0 0.8rem', fontSize:'1rem', fontWeight:800, color:C.text }}>Google connection check</h2>
           <pre style={{ margin:0, whiteSpace:'pre-wrap', overflowWrap:'anywhere', fontFamily:'inherit', fontSize:'0.78rem', color:C.sec, lineHeight:1.5 }}>{diag}</pre>
+          <button onClick={pushAllToGoogle} disabled={syncingAll} style={{ marginTop:'1rem', padding:'0.5rem 1rem', background:GCAL_COLOR, border:'none', borderRadius:'0.5rem', color:'#001', fontWeight:800, cursor:'pointer', fontFamily:'inherit', fontSize:'0.78rem', opacity:syncingAll?0.6:1 }}>{syncingAll ? 'Pushing…' : 'Push all alerts to Google now'}</button>
+          {syncMsgAll && <pre style={{ margin:'0.8rem 0 0', whiteSpace:'pre-wrap', overflowWrap:'anywhere', fontFamily:'inherit', fontSize:'0.76rem', color:C.green, lineHeight:1.5 }}>{syncMsgAll}</pre>}
         </Modal>
       )}
       {showBday && (
