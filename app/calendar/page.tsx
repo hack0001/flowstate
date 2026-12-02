@@ -7,7 +7,7 @@ import { generateDailyPlan, getDailyPlanSettings, saveDailyPlanSettings, getDail
 import { type Reminder, type ReminderRecurrence, reminderOccursOn, describeRecurrence } from '@/lib/reminders'
 
 import { C } from '@/lib/theme'
-import { GEvent, MONTHS, DAY_ABBR, Task, HoverTip, OrgMove, OverdueMove, HabitBlock, TYPE_LIMITS, getMondayOfWeek, centeredStart, addDays, toDateStr, rescheduleOptions, fmtWeekRange, TL_START_MIN, TL_FOCUS_MIN, TL_END_MIN, TL_SNAP_MIN, TL_ZOOM_LEVELS, TL_DEFAULT_ZOOM_IDX, TL_DEFAULT_DURATION, minutesToHHMM, hhmmToMinutes, parseTimeLabel, TLBlock, autoPlaceTasks, buildOrganisePlan } from '@/lib/calendarUtils'
+import { GEvent, MONTHS, DAY_ABBR, Task, HoverTip, OrgMove, OverdueMove, HabitBlock, TYPE_LIMITS, getMondayOfWeek, centeredStart, addDays, toDateStr, rescheduleOptions, fmtWeekRange, GCAL_COLOR, TL_START_MIN, TL_FOCUS_MIN, TL_END_MIN, TL_SNAP_MIN, TL_ZOOM_LEVELS, TL_DEFAULT_ZOOM_IDX, TL_DEFAULT_DURATION, minutesToHHMM, hhmmToMinutes, parseTimeLabel, TLBlock, autoPlaceTasks, buildOrganisePlan } from '@/lib/calendarUtils'
 import { TaskCard } from '@/components/calendar/TaskCard'
 import { TimelineBlock } from '@/components/calendar/TimelineBlock'
 import { TimelineDay } from '@/components/calendar/TimelineDay'
@@ -248,6 +248,38 @@ function CalendarPageInner() {
       ].join('\n\n'))
     } catch { setDiag('Check failed — is the app deployed?') }
   }
+
+  // ---- Search: tasks, reminders, habit blocks, every Google calendar, Liverpool fixtures, UK holidays ----
+  type SearchHit = { key: string; kind: string; title: string; date: string | null; sub: string; color: string }
+  const [searchQ, setSearchQ] = useState('')
+  const [searchHits, setSearchHits] = useState<SearchHit[] | null>(null)
+  useEffect(() => {
+    const q = searchQ.trim()
+    if (q.length < 2) { setSearchHits(null); return }
+    let cancelled = false
+    const t = setTimeout(async () => {
+      const lo = q.toLowerCase()
+      const hits: SearchHit[] = []
+      const { data: taskRows } = await supabase.from('master_tasks').select('id,title,due_date,status,start_time').ilike('title', '%' + q.replace(/[%_]/g, '') + '%').neq('archived', true).order('due_date', { ascending: false, nullsFirst: false }).limit(40)
+      for (const r of (taskRows ?? []) as { id: string; title: string; due_date: string | null; status: string; start_time: string | null }[])
+        hits.push({ key: 't' + r.id, kind: 'Task', title: r.title, date: r.due_date, sub: (r.status === 'Done' ? 'Done · ' : '') + (r.due_date ?? 'no date') + (r.start_time ? ' ' + r.start_time.slice(0, 5) : ''), color: C.green })
+      for (const r of reminders) if (r.title.toLowerCase().includes(lo)) {
+        // next time it happens from today (looks up to ~13 months ahead), else its start date
+        let next: string | null = null
+        for (let i = 0; i < 400 && !next; i++) { const d = toDateStr(new Date(Date.now() + i * 86400000)); if (reminderOccursOn(r, d)) next = d }
+        hits.push({ key: 'r' + r.id, kind: 'Reminder', title: (r.emoji ? r.emoji + ' ' : '') + r.title, date: next ?? r.startDate, sub: describeRecurrence(r.recurrence) + (next ? ' · next ' + next : ''), color: r.color })
+      }
+      for (const h of habits) if (h.title.toLowerCase().includes(lo))
+        hits.push({ key: 'h' + h.id, kind: 'Habit', title: (h.emoji ? h.emoji + ' ' : '') + h.title, date: null, sub: h.days.map(d => DAY_ABBR[d]).join(' '), color: h.color })
+      try {
+        const d = await fetch('/api/calendar-layers?search=' + encodeURIComponent(q)).then(r => r.json()) as { events?: { id: string; title: string; date: string; startMin: number | null; allDay: boolean; cal: string }[] }
+        for (const e of d.events ?? []) hits.push({ key: 'g' + e.id, kind: 'Calendar', title: e.title, date: e.date, sub: e.cal + ' · ' + e.date + (!e.allDay && e.startMin !== null ? ' ' + minutesToHHMM(e.startMin) : ''), color: GCAL_COLOR })
+      } catch {}
+      if (!cancelled) setSearchHits(hits)
+    }, 350)
+    return () => { cancelled = true; clearTimeout(t) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQ])
 
   // Manual birthdays: saved as a yearly reminder (🎂), so they repeat every year and show on the calendar + Home.
   const [showBday, setShowBday] = useState(false)
@@ -1198,7 +1230,7 @@ function CalendarPageInner() {
           <div style={{ display:'flex', alignItems:'center', gap:'0.75rem', padding:'0.75rem 1rem', borderBottom:'1px solid '+C.border, flexShrink:0, flexWrap:'wrap' }}>
             <button onClick={() => setWeekStart(w => addDays(w, -viewDays))} title={`Back ${viewDays} day${viewDays===1?'':'s'}`} style={{ flexShrink:0, width:'32px', height:'32px', display:'flex', alignItems:'center', justifyContent:'center', background:C.card, border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.sec, cursor:'pointer' }}><ChevronsLeft size={16} /></button>
             <button onClick={() => setWeekStart(w => addDays(w, -1))} title="Back 1 day" style={{ flexShrink:0, width:'26px', height:'32px', display:'flex', alignItems:'center', justifyContent:'center', background:'transparent', border:'none', color:C.muted, cursor:'pointer' }}><ChevronLeft size={14} /></button>
-            <button onClick={() => setWeekStart(centeredStart(today, viewDays))} title="Jump back to today"
+            <button onClick={() => setWeekStart(addDays(today, -1))} title="Jump back to today (shown as the second column)"
               style={{ flexShrink:0, height:'32px', padding:'0 0.8rem', borderRadius:'0.5rem', cursor:'pointer', fontFamily:'inherit', fontSize:'0.75rem', fontWeight:700,
                 background: weekDates.includes(todayStr) ? C.card : C.cyan, border:'1px solid '+(weekDates.includes(todayStr) ? C.border : C.cyan), color: weekDates.includes(todayStr) ? C.sec : '#000' }}>Today</button>
             <span style={{ fontWeight:700, fontSize:'0.9rem', color:C.text, flex:'1 1 auto', minWidth:'8rem', textAlign:'center', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{fmtWeekRange(weekStart, viewDays)}</span>
@@ -1213,6 +1245,29 @@ function CalendarPageInner() {
               {(['list','timeline'] as const).map(m => (
                 <button key={m} onClick={() => setDayViewMode(m)} style={{ padding:'0.3rem 0.6rem', background:dayViewMode===m?C.cyan:'transparent', border:'none', borderRadius:'0.35rem', color:dayViewMode===m?'#000':C.sec, cursor:'pointer', fontFamily:'inherit', fontSize:'0.68rem', fontWeight:700, textTransform:'capitalize' }}>{m}</button>
               ))}
+            </div>
+            <div style={{ position:'relative', flex:'0 1 15rem', minWidth:'9rem', marginLeft:'auto' }}>
+              <input value={searchQ} onChange={e => setSearchQ(e.target.value)} placeholder="Search calendar…" aria-label="Search calendar"
+                onKeyDown={e => { if (e.key === 'Escape') setSearchQ('') }}
+                style={{ width:'100%', boxSizing:'border-box', height:'32px', background:C.card, border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.text, fontFamily:'inherit', fontSize:'0.78rem', padding:'0 1.6rem 0 0.7rem', outline:'none' }} />
+              {searchQ && <button onClick={() => setSearchQ('')} aria-label="Clear search" style={{ position:'absolute', right:'0.4rem', top:'50%', transform:'translateY(-50%)', background:'none', border:'none', color:C.muted, cursor:'pointer', fontSize:'1rem', lineHeight:1 }}>&times;</button>}
+              {searchHits !== null && (
+                <div style={{ position:'absolute', top:'36px', right:0, width:'min(26rem, 92vw)', maxHeight:'60vh', overflowY:'auto', zIndex:60, background:C.card, border:'1px solid '+C.border, borderRadius:'0.6rem', boxShadow:'0 10px 30px rgba(0,0,0,0.5)', padding:'0.3rem' }}>
+                  {searchHits.length === 0 && <p style={{ margin:'0.6rem', fontSize:'0.76rem', color:C.muted }}>Nothing found for &ldquo;{searchQ.trim()}&rdquo;.</p>}
+                  {searchHits.map(h => (
+                    <button key={h.key} disabled={!h.date}
+                      onClick={() => { if (h.date) { setWeekStart(addDays(new Date(h.date + 'T12:00:00'), -1)); setSearchQ('') } }}
+                      title={h.date ? 'Jump to ' + h.date : 'Repeats on certain days (no single date)'}
+                      style={{ display:'flex', alignItems:'flex-start', gap:'0.55rem', width:'100%', textAlign:'left', padding:'0.4rem 0.5rem', background:'transparent', border:'none', borderRadius:'0.4rem', cursor:h.date?'pointer':'default', fontFamily:'inherit' }}>
+                      <span style={{ flexShrink:0, marginTop:'2px', fontSize:'0.55rem', fontWeight:800, letterSpacing:'0.06em', textTransform:'uppercase', color:h.color, width:'3.6rem' }}>{h.kind}</span>
+                      <span style={{ flex:1, minWidth:0 }}>
+                        <span style={{ display:'block', fontSize:'0.78rem', color:C.text, overflowWrap:'anywhere', lineHeight:1.3 }}>{h.title}</span>
+                        <span style={{ display:'block', fontSize:'0.64rem', color:C.muted }}>{h.sub}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
             {dayViewMode === 'timeline' && (
               <div style={{ display:'flex', alignItems:'center', gap:'2px', background:C.card, border:'1px solid '+C.border, borderRadius:'0.5rem', padding:'2px' }}>

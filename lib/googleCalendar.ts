@@ -115,7 +115,7 @@ const nextDay = (d: string) => new Date(new Date(d + 'T00:00:00Z').getTime() + 8
 // Shared reader. Follows Google's paging (a busy range is more than one page), puts a multi-day all-day
 // event on EVERY day it covers, keeps events that started the day before the range and run into it, and
 // skips cancelled / declined ones (Google's own calendar hides those too).
-async function fetchEvents(calendarId: string, from: string, to: string, opt: { skipFlowstate?: boolean; splitIds?: boolean }): Promise<GcalEvent[]> {
+async function fetchEvents(calendarId: string, from: string, to: string, opt: { skipFlowstate?: boolean; splitIds?: boolean; q?: string }): Promise<GcalEvent[]> {
   const base = {
     singleEvents: 'true', orderBy: 'startTime', maxResults: '250', timeZone: CAL_TZ,
     timeMin: new Date(new Date(from + 'T00:00:00Z').getTime() - 86400000).toISOString(),
@@ -125,6 +125,7 @@ async function fetchEvents(calendarId: string, from: string, to: string, opt: { 
   let pageToken = ''
   for (let page = 0; page < 8; page++) {
     const qs = new URLSearchParams(base)
+    if (opt.q) qs.set('q', opt.q)
     if (pageToken) qs.set('pageToken', pageToken)
     const res = await gfetch('/calendars/' + encodeURIComponent(calendarId) + '/events?' + qs.toString(), {}, true, BASE)
     if (!res.ok) await fail(res, 'read ' + calendarId)
@@ -246,4 +247,16 @@ export async function upsertHabitEvent(h: PushHabit): Promise<string | null> {
   const res = await gfetch('/events', { method: 'POST', body: JSON.stringify(body) })
   if (!res.ok) await fail(res, 'create habit')
   return (await res.json()).id as string
+}
+
+/** Free-text search across every calendar on the account, from a year back to two years ahead. */
+export async function searchEvents(q: string): Promise<(GcalEvent & { cal: string })[]> {
+  const day = (offset: number) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10)
+  const cals = (await listCalendars()).slice(0, 15)
+  const out: (GcalEvent & { cal: string })[] = []
+  await Promise.all(cals.map(async c => {
+    try { for (const e of await fetchEvents(c.id, day(-365), day(730), { q, splitIds: true, skipFlowstate: true })) out.push({ ...e, cal: c.name }) }
+    catch { /* a calendar we can't read just contributes nothing */ }
+  }))
+  return out.sort((a, b) => a.date.localeCompare(b.date)).slice(0, 60)
 }

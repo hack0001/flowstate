@@ -10,6 +10,7 @@ import { layerEvents } from '@/lib/calendarLayers'
 // account, set it to deny-all for everyone else, create an access token, and set NTFY_TOKEN to that token --
 // then only your account can read or publish it. NTFY_SERVER is optional (defaults to https://ntfy.sh). Like the Search Console cron it authenticates itself with CRON_SECRET.
 //   GET /api/cron/morning-summary            -> sends the summary
+//   GET /api/cron/morning-summary?mode=evening  -> the evening one: summarises TOMORROW
 //   GET /api/cron/morning-summary?dry=1      -> returns the text without sending (still needs the bearer token)
 export const maxDuration = 30
 
@@ -24,10 +25,13 @@ const hhmm = (m: number) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + 
 export async function GET(req: NextRequest) {
   if (!authorised(req)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const topic = process.env.NTFY_TOPIC
+  const chatHook = process.env.GOOGLE_CHAT_WEBHOOK
   const dry = req.nextUrl.searchParams.get('dry') === '1'
-  if (!topic && !dry) return NextResponse.json({ error: 'NTFY_TOPIC is not set' }, { status: 500 })
+  if (!topic && !chatHook && !dry) return NextResponse.json({ error: 'Set NTFY_TOPIC and/or GOOGLE_CHAT_WEBHOOK' }, { status: 500 })
 
-  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' })
+  const evening = req.nextUrl.searchParams.get('mode') === 'evening'
+  const target = new Date(Date.now() + (evening ? 86400000 : 0))
+  const today = target.toLocaleDateString('en-CA', { timeZone: 'Europe/London' })   // the day being summarised
   const db = createSupabaseServiceClient()
   const lines: string[] = []
 
@@ -45,18 +49,29 @@ export async function GET(req: NextRequest) {
     ...games.map(e => ({ t: e.startMin, text: e.title })),
     ...todays.map(r => ({ t: r.timeLabel ? Number(r.timeLabel.slice(0, 2)) * 60 + Number(r.timeLabel.slice(3, 5)) || null : null, text: (r.emoji ? r.emoji + ' ' : '') + r.title })),
   ].sort((a, b) => (a.t ?? 9999) - (b.t ?? 9999))
-  if (timed.length) { lines.push('TODAY'); for (const x of timed) lines.push((x.t !== null && !Number.isNaN(x.t) ? hhmm(x.t) + ' ' : '• ') + x.text) }
+  if (timed.length) { lines.push(evening ? 'TOMORROW' : 'TODAY'); for (const x of timed) lines.push((x.t !== null && !Number.isNaN(x.t) ? hhmm(x.t) + ' ' : '• ') + x.text) }
   if (tasks?.length) { lines.push('', 'TASKS (' + tasks.length + ')'); for (const t of tasks) lines.push((t.is_frog ? '🐸 ' : '• ') + (t.start_time ? t.start_time.slice(0, 5) + ' ' : '') + t.title) }
-  if (!lines.length) lines.push('Nothing scheduled today.')
+  if (!lines.length) lines.push(evening ? 'Nothing scheduled tomorrow.' : 'Nothing scheduled today.')
   const text = lines.join('\n')
   if (dry) return NextResponse.json({ ok: true, text })
 
-  const token = process.env.NTFY_TOKEN
-  const server = (process.env.NTFY_SERVER || 'https://ntfy.sh').replace(/\/$/, '')
-  const res = await fetch(server + '/' + encodeURIComponent(topic!), {
-    method: 'POST', body: text,
-    headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), Title: 'FlowState – ' + new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/London' }), Priority: 'default', Tags: 'sunny' },
-  })
-  if (!res.ok) return NextResponse.json({ error: 'ntfy ' + res.status + (res.status === 401 || res.status === 403 ? ' (check NTFY_TOKEN and that the topic is reserved for your account)' : '') }, { status: 502 })
-  return NextResponse.json({ ok: true, sent: lines.length })
+  const sent: string[] = [], failed: string[] = []
+  const title = 'FlowState – ' + (evening ? 'tomorrow, ' : '') + target.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/London' })
+
+  if (topic) {
+    const token = process.env.NTFY_TOKEN
+    const server = (process.env.NTFY_SERVER || 'https://ntfy.sh').replace(/\/$/, '')
+    const res = await fetch(server + '/' + encodeURIComponent(topic), {
+      method: 'POST', body: text,
+      headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), Title: title, Priority: 'default', Tags: 'sunny' },
+    })
+    ;(res.ok ? sent : failed).push('ntfy ' + res.status)
+  }
+  // Google Chat: a Space's incoming webhook (Space name -> Apps & integrations -> Webhooks). Private to the space's members.
+  if (chatHook) {
+    const res = await fetch(chatHook, { method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: JSON.stringify({ text: '*' + title + '*\n' + text }) })
+    ;(res.ok ? sent : failed).push('google-chat ' + res.status)
+  }
+  if (failed.length && !sent.length) return NextResponse.json({ error: failed.join(', ') }, { status: 502 })
+  return NextResponse.json({ ok: true, sent, failed })
 }

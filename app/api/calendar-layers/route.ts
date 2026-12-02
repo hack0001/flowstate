@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/supabaseServer'
 import { availableLayers, layerEvents } from '@/lib/calendarLayers'
-import { listCalendars } from '@/lib/googleCalendar'
+import { listCalendars, searchEvents } from '@/lib/googleCalendar'
 
 // GET ?list=1                              -> which layers exist (fixed ones + your other Google calendars)
 // GET ?from=..&to=..&layers=a,b,cal:<id>   -> read-only events for those layers, tagged with layer id
@@ -23,6 +23,17 @@ export async function GET(req: NextRequest) {
       if (error) out.missingColumns.push(table + '.' + col)
     }
     return NextResponse.json(out)
+  }
+  const search = q.get('search')?.trim()
+  if (search) {
+    // Search every Google calendar plus the Liverpool fixtures and UK holidays.
+    const events: { id: string; title: string; date: string; startMin: number | null; allDay: boolean; cal: string }[] = []
+    try { events.push(...await searchEvents(search)) } catch { /* Google not reachable: still search the rest */ }
+    const lo = search.toLowerCase(), from = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10), to = new Date(Date.now() + 730 * 86400000).toISOString().slice(0, 10)
+    for (const [layer, cal] of [['liverpool', 'Liverpool FC'], ['uk', 'UK holidays']] as const) {
+      try { for (const e of await layerEvents(layer, from, to)) if (e.title.toLowerCase().includes(lo)) events.push({ id: layer + e.id, title: e.title, date: e.date, startMin: e.startMin, allDay: e.allDay, cal }) } catch { /* ignore */ }
+    }
+    return NextResponse.json({ events: events.sort((a, b) => a.date.localeCompare(b.date)).slice(0, 80) })
   }
   if (q.get('list')) return NextResponse.json(await availableLayers())
   const from = q.get('from') ?? '', to = q.get('to') ?? ''
