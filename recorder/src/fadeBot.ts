@@ -16,7 +16,7 @@ const STAKE = 2, COMMISSION = 0.05
 const LOOKBACK_MS = 5 * 60_000, CONFIRM_MS = 60_000, HOLD_MS = 10 * 60_000, MIN_TICKS = 15
 const LATEST_ENTRY_MS = 11 * 60_000            // get in no later than 11 minutes before the start, so the hedge comes before the off
 
-type Px = [number, number | null, number, number | null, number, number | null]   // id, back, £, lay, £, last traded
+type Px = [number, number | null, number, number | null, number, number | null, unknown?]   // id, back, £, lay, £, last traded
 type Pending = { at: number; ref: number }
 type Trade = { selectionId: number; signalAt: number; ref: number; drift: number; entryAt: number; entry: number; lastLay: number | null; done: boolean }
 type RaceState = { name: string; start: number; hist: Map<number, [number, number][]>; pending: Map<number, Pending>; trades: Map<number, Trade>; used: Set<number> }

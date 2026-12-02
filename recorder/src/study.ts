@@ -1945,7 +1945,54 @@ function tennisInPlay(sw: TSwing[], cut: string): { lines: string[]; found: Foun
 // halfway between them; with a one-tick gap, the back price), so a trade bouncing between the back
 // and lay side doesn't look like a move. Trades never use it: they're priced at what was on offer.
 // Trades are priced at what was really on offer: back at the best back, hedge at the best lay.
-type RecSnap = { market_id: string; at: string; inplay?: boolean; runners: [number, number | null, number, number | null, number, number | null][] }
+type RecSnap = { market_id: string; at: string; inplay?: boolean; runners: [number, number | null, number, number | null, number, number | null, { d?: number[]; v?: number; t?: number[] }?][] }
+// The chance of a resting order filling, and what the price does after it fills (or doesn't).
+function fillLines(F: Map<string, { n: number; within: number[]; after: number[]; missed: number[] }>): string[] {
+  const L = ['', '### The chance of getting filled', '',
+    'Every minute from 60 to 2 before the off, for each top-six runner priced 1.5 to 15: one offer to back and one offer to lay, left for up to 10 minutes. **Join**: at the best price on your side, at the back of the queue already there. **One tick behind**: a tick further from the market. **Improve**: inside the spread, first in the queue (only when the spread is 2+ ticks wide). Fills judged as in the market-making test: **through** (the price moved past you), **queue** (the money traded at your price cleared the queue ahead of you plus a £2 stake of your own; needs the newer recordings) and **touch** (anything traded there).',
+    '', '**After a fill**: how many ticks the price had moved 5 minutes later, + in your favour, − against (measured from your price, so a spread you earned counts). If fills come mostly just before the price moves against you, this is negative: that\'s adverse selection, the hidden cost of offering. **Not filled**: how the price moved over the 10 minutes for the orders that never filled, + meaning it went the way you wanted. A big positive number there means the trades you miss are the good ones.', '']
+  const tk = (xs: number[]) => xs.length ? sgn1(avg(xs), 2) : '–'
+  const pc = (a: number, b: number) => b ? `${Math.round(a / b * 100)}%` : '–'
+  const sum = (pred: (k: string) => boolean) => { const o = { n: 0, within: [0, 0, 0, 0], after: [] as number[], missed: [] as number[] }; for (const [k, c] of F) if (pred(k)) { o.n += c.n; c.within.forEach((v, i) => o.within[i] += v); o.after.push(...c.after); o.missed.push(...c.missed) } return o }
+  const levels: Record<string, string> = { join: 'Join the queue', behind: 'One tick behind', improve: 'Improve (inside the spread)' }
+  const rowsA: (string | number)[][] = []
+  for (const lv of ['improve', 'join', 'behind']) for (const md of ['through', 'queue', 'touch']) {
+    const c = sum(k => k.endsWith(`|${lv}|${md}`))
+    if (!c.n) continue
+    rowsA.push([`${levels[lv]}, ${md}`, c.n.toLocaleString('en-GB'), pc(c.within[0], c.n), pc(c.within[1], c.n), pc(c.within[2], c.n), pc(c.within[3], c.n), tk(c.after), tk(c.missed)])
+  }
+  L.push(rowsA.length ? table(['Order, fill judged by', 'Orders', 'Filled in 1 min', '3 min', '5 min', '10 min', 'After a fill (ticks, 5 min)', 'Not filled: price moved (ticks)'], rowsA) : 'No orders yet.', '')
+  const rowsB: (string | number)[][] = []
+  for (const band of ['60 to 30 min', '30 to 10 min', '10 to 2 min']) for (const quiet of ['quiet', 'normal', 'busy']) {
+    const g = (md: string) => F.get(`${band}|${quiet}|join|${md}`)
+    const th = g('through'), qu = g('queue'), to = g('touch')
+    if (!th?.n) continue
+    rowsB.push([`${band}, ${quiet}`, th.n.toLocaleString('en-GB'), pc(th.within[2], th.n), qu ? pc(qu.within[2], qu.n) : '–', to ? pc(to.within[2], to.n) : '–', tk(th.after), qu ? tk(qu.after) : '–', tk(th.missed)])
+  }
+  L.push('**Joining the queue, by when and how busy the market was** (filled within 5 minutes):', '',
+    rowsB.length ? table(['When, how busy', 'Orders', 'Filled: through', 'Filled: queue', 'Filled: touch', 'After a fill: through (ticks)', 'After a fill: queue (ticks)', 'Not filled: price moved (ticks)'], rowsB) : 'No orders yet.', '')
+  L.push('How to read it: offering pays only where orders fill often enough **and** the price after a fill isn\'t, on average, against you by more than the spread. The queue rows are the realistic ones once there is traded-money data; through is cautious and touch is the best case.', '')
+  return L
+}
+
+// Quoting both sides of a one-tick spread, by time and by how much the price moved in the previous 10 minutes.
+function quotingLines(Q: Map<string, { quotes: number; both: number; one: number; oneRet: number[]; perQuote: number[] }>, qTraded: number): string[] {
+  const L = ['', '### Offering prices on both sides (market making)', '',
+    'The trade you described: never take a price, offer on both sides and wait. At each minute from 60 to 2 before the off, for a top-six runner priced 1.5 to 15 with a one-tick spread: offer to back at the best lay price and offer to lay at the best back price, each at the back of the queue already waiting there, for up to 5 minutes. **Both filled**: you earn the one-tick spread. **One filled**: you\'re left holding a position (the risk: orders tend to fill just as the price moves against you); it\'s closed at the price on offer if the price moves 2 ticks against you, or after 5 minutes. Returns are per £1 after commission, averaged over every quote (a quote where nothing filled counts as 0).',
+    '', `Fills judged three ways. **Through**: the price moved past your order, so everyone ahead of you and you were matched (cautious). **Queue**: the money traded at your price since you joined at least equals the queue that was ahead of you (needs the recorder's traded-money data; ${qTraded.toLocaleString('en-GB')} quotes had it). **Touch**: anything traded at your price, as if you were first in the queue (the best case). "Quiet" is 0 to 2 ticks of movement in the previous 10 minutes, "normal" 3 to 6, "busy" 7+.`, '']
+  const rows: (string | number)[][] = []
+  for (const band of ['60 to 30 min', '30 to 10 min', '10 to 2 min']) for (const quiet of ['quiet', 'normal', 'busy']) {
+    const th = Q.get(`${band}|${quiet}|through`), qu = Q.get(`${band}|${quiet}|queue`), to = Q.get(`${band}|${quiet}|touch`)
+    if (!th?.quotes) continue
+    const per = (c?: typeof th) => c?.quotes ? `${pct(avg(c.perQuote), 2)}${c.quotes > 2 ? ` (p ${pfmt(pOf(tStat(c.perQuote)))})` : ''}` : '–'
+    const fills = (c?: typeof th) => c?.quotes ? `${Math.round(c.both / c.quotes * 100)}% / ${Math.round(c.one / c.quotes * 100)}%` : '–'
+    rows.push([`${band}, ${quiet}`, th.quotes.toLocaleString('en-GB'), fills(th), per(th), th.oneRet.length ? pct(avg(th.oneRet), 2) : '–', fills(qu), per(qu), fills(to), per(to)])
+  }
+  L.push(rows.length ? table(['When, how busy', 'Quotes', 'Through: both / one filled', 'Through: return per quote', 'Through: when only one filled', 'Queue: both / one filled', 'Queue: return per quote', 'Touch: both / one filled', 'Touch: return per quote'], rows) : 'No quotes yet.', '')
+  L.push('How to read it: a row worth trading would show a positive return under **queue** (or at least **through**), not just under touch. If only touch pays, the profit depends on being first in the queue, which you usually won\'t be. The "when only one filled" column is the adverse-selection cost: how much the trades that went wrong lose.', '')
+  return L
+}
+
 // Volatility and option ideas checked on the recorder's real back and lay prices: how much prices really move,
 // whether the barrier formula holds, how often moves are jumps, whether jumps carry on, and whether stability lasts.
 type RecVol = {
@@ -2011,6 +2058,13 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
   // drift fades split by knock-on or own news (chances from the midpoint of every runner)
   const driftCls = { knock: { taker: [] as number[], maker: [] as number[], n: 0 }, mixed: { taker: [] as number[], maker: [] as number[], n: 0 }, own: { taker: [] as number[], maker: [] as number[], n: 0 } }
   const rangeR = { top: { real: [] as number[], ltp: [] as number[], maker: [] as number[], tried: 0 }, bottom: { real: [] as number[], ltp: [] as number[], maker: [] as number[], tried: 0 } }
+  // quoting both sides (market making): see the block at the end of the race loop
+  const Q = new Map<string, { quotes: number; both: number; one: number; oneRet: number[]; perQuote: number[] }>()
+  const qCell = (k: string) => { let c = Q.get(k); if (!c) Q.set(k, c = { quotes: 0, both: 0, one: 0, oneRet: [], perQuote: [] }); return c }
+  let qTraded = 0
+  // the chance of a resting order filling, by when, how busy, where it sits and how fills are judged
+  const F = new Map<string, { n: number; within: number[]; after: number[]; missed: number[] }>()
+  const fCell = (k: string) => { let c = F.get(k); if (!c) F.set(k, c = { n: 0, within: [0, 0, 0, 0], after: [], missed: [] }); return c }
   // volatility and option checks on real prices (see the block at the end of the race loop)
   const V = {
     bands: [[60, 45], [45, 30], [30, 15], [15, 5], [5, 0]].map(([hi, lo]) => ({ hi, lo, mid: [] as number[], ltp: [] as number[], revMid: [0, 0], revLtp: [0, 0] })),
@@ -2175,6 +2229,119 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
           }
         }
       }
+      // ---- quoting both sides in quiet markets (selling volatility the way a market maker does). At each minute
+      // from 60 to 2 out, for a top-six runner with a one-tick spread: offer to back at the best lay price and
+      // offer to lay at the best back price, each joining the back of the queue already waiting there. Hold for up
+      // to 5 minutes. Both filled = the spread earned. One filled = you hold a position: closed at the price on offer
+      // if the price moves 2 ticks against you, or at the end. Three ways of judging a fill:
+      //   through: the price moved past your order (every order ahead of yours, and yours, was matched);
+      //   queue: money traded at your price since you joined is at least the queue that was ahead of you
+      //          (needs the recorder's traded-money data; newer recordings only);
+      //   touch: anything traded at your price (as if you were first in the queue: the optimistic bound).
+      {
+        const seq = (snaps.get(m.market_id) ?? []).filter(x => !x.inplay)
+          .map(x => ({ min: (off - Date.parse(x.at)) / 60_000, rs: new Map(x.runners.map(r => [r[0], r] as const)) }))
+          .filter(x => x.min >= 0 && x.min <= 75).sort((a, b) => b.min - a.min)
+        const at30q = byMin.get(30) ?? byMin.get(31) ?? byMin.get(29)
+        const qids = at30q ? [...at30q.entries()].sort((a, b) => a[1].mid - b[1].mid).slice(0, 6).map(([id]) => id) : []
+        const tradedAt = (r: RecSnap['runners'][number] | undefined, price: number) => { const t = r?.[6]?.t; if (!t) return null; for (let i = 0; i < t.length; i += 2) if (Math.abs(t[i] - price) < 1e-6) return t[i + 1]; return 0 }
+        const backRet = (inP: number, outP: number) => { const g = inP / outP - 1; return g > 0 ? g * (1 - C) : g }
+        const layRet = (inP: number, outP: number) => { const g = 1 - inP / outP; return g > 0 ? g * (1 - C) : g }
+        for (const id of qids) {
+          for (let T = 60; T >= 2; T--) {
+            const i0 = seq.findIndex(x => x.min <= T)
+            if (i0 < 0 || seq[i0].min < T - 0.5) continue
+            const r0 = seq[i0].rs.get(id)
+            const PB = r0?.[1], PL = r0?.[3]
+            if (!r0 || !PB || !PL || PB < 1.5 || PB > 15 || ticksBetween(PB, PL) !== 1) continue
+            // how much the real midpoint moved over the previous 10 minutes (the volatility filter)
+            let moved = 0, okM = true
+            for (let j = T; j < T + 10; j++) { const a1 = byMin.get(j + 1)?.get(id)?.mid, a2 = byMin.get(j)?.get(id)?.mid; if (!a1 || !a2) { okM = false; break } moved += Math.abs(tickIndex(a2) - tickIndex(a1)) }
+            if (!okM) continue
+            const quiet = moved <= 2 ? 'quiet' : moved <= 6 ? 'normal' : 'busy'
+            const band = T > 30 ? '60 to 30 min' : T > 10 ? '30 to 10 min' : '10 to 2 min'
+            const qB = r0[4], qL = r0[2]                      // money already waiting: backers at PL, layers at PB
+            const tB0 = tradedAt(r0, PL), tL0 = tradedAt(r0, PB)
+            const hasT = tB0 !== null && tL0 !== null
+            if (hasT) qTraded++
+            for (const model of ['through', 'queue', 'touch'] as const) {
+              if (model === 'queue' && !hasT) continue
+              let backFill = false, layFill = false, ret: number | null = null, jEnd = i0
+              for (let j = i0 + 1; j < seq.length && seq[j].min >= T - 5; j++) {
+                const r = seq[j].rs.get(id)
+                if (!r) continue
+                jEnd = j
+                const tB = tradedAt(r, PL), tL = tradedAt(r, PB)
+                const thruB = (r[1] ?? 0) >= PL, thruL = !!r[3] && r[3] <= PB
+                if (!backFill) backFill = thruB || (model === 'queue' && tB !== null && tB - tB0! >= qB + 2) || (model === 'touch' && (r[5] === PL || (tB !== null && tB0 !== null && tB > tB0)))
+                if (!layFill) layFill = thruL || (model === 'queue' && tL !== null && tL - tL0! >= qL + 2) || (model === 'touch' && (r[5] === PB || (tL !== null && tL0 !== null && tL > tL0)))
+                if (backFill && layFill) { ret = backRet(PL, PB); break }
+                // one side filled: stop out if the price has moved 2 ticks against the position
+                const midNow = r[1] && r[3] ? tickIndex(ladderMid(r[1], r[3])) : null
+                if (midNow !== null && backFill && midNow >= tickIndex(PL) + 2 && r[3]) { ret = backRet(PL, r[3]); break }
+                if (midNow !== null && layFill && midNow <= tickIndex(PB) - 2 && r[1]) { ret = layRet(PB, r[1]); break }
+              }
+              if (ret === null && (backFill !== layFill)) {
+                const r = seq[jEnd]?.rs.get(id)
+                if (backFill && r?.[3]) ret = backRet(PL, r[3])
+                if (layFill && r?.[1]) ret = layRet(PB, r[1])
+              }
+              const c = qCell(`${band}|${quiet}|${model}`)
+              c.quotes++
+              if (backFill && layFill) c.both++
+              else if (backFill || layFill) { c.one++; if (ret !== null) c.oneRet.push(ret) }
+              c.perQuote.push(ret ?? 0)
+            }
+            T -= 5                                            // next quote after this one's hold
+          }
+        }
+        // ---- the chance of a resting order filling, and what the price does next. Every minute from 60 to 2 out,
+        // for each top-six runner, one back offer and one lay offer at three levels: joining the queue at the best
+        // price on your side, one tick further back, or improving inside the spread (only when it's 2+ ticks wide).
+        const midTick = (r?: RecSnap['runners'][number]) => r?.[1] && r[3] ? tickIndex(ladderMid(r[1], r[3])) : null
+        const tickAfter = (i: number, id: number, mins: number) => { const tgt = seq[i].min - mins; let best: RecSnap['runners'][number] | undefined; for (let j = i; j < seq.length && seq[j].min >= tgt - 0.5; j++) { const r = seq[j].rs.get(id); if (r) best = r; if (seq[j].min <= tgt) break } return midTick(best) }
+        for (const id of qids) for (let T = 60; T >= 2; T--) {
+          const i0 = seq.findIndex(x => x.min <= T)
+          if (i0 < 0 || seq[i0].min < T - 0.5) continue
+          const r0 = seq[i0].rs.get(id)
+          const PB = r0?.[1], PL = r0?.[3]
+          if (!r0 || !PB || !PL || PB < 1.5 || PB > 15) continue
+          let moved = 0, okM = true
+          for (let j = T; j < T + 10; j++) { const a1 = byMin.get(j + 1)?.get(id)?.mid, a2 = byMin.get(j)?.get(id)?.mid; if (!a1 || !a2) { okM = false; break } moved += Math.abs(tickIndex(a2) - tickIndex(a1)) }
+          if (!okM) continue
+          const quiet = moved <= 2 ? 'quiet' : moved <= 6 ? 'normal' : 'busy'
+          const band = T > 30 ? '60 to 30 min' : T > 10 ? '30 to 10 min' : '10 to 2 min'
+          const spread = ticksBetween(PB, PL), m0 = midTick(r0)!
+          const d = r0[6]?.d                                    // [back2, £, back3, £, lay2, £, lay3, £]
+          for (const side of ['back', 'lay'] as const) for (const level of ['join', 'behind', 'improve'] as const) {
+            if (level === 'improve' && spread < 2) continue
+            // your price, and the money already waiting there ahead of you
+            const P = side === 'back' ? (level === 'join' ? PL : level === 'behind' ? priceAtIndex(tickIndex(PL) + 1) : priceAtIndex(tickIndex(PL) - 1))
+                                      : (level === 'join' ? PB : level === 'behind' ? priceAtIndex(tickIndex(PB) - 1) : priceAtIndex(tickIndex(PB) + 1))
+            const ahead = level === 'improve' ? 0 : level === 'join' ? (side === 'back' ? r0[4] : r0[2])
+              : d ? (side === 'back' ? (Math.abs(d[4] - P) < 1e-6 ? d[5] : null) : (Math.abs(d[0] - P) < 1e-6 ? d[1] : null)) : null
+            const t0 = tradedAt(r0, P)
+            for (const model of ['through', 'queue', 'touch'] as const) {
+              if (model === 'queue' && (t0 === null || ahead === null)) continue
+              let fillMin: number | null = null, fillIdx = -1
+              for (let j = i0 + 1; j < seq.length && seq[j].min >= T - 10; j++) {
+                const r = seq[j].rs.get(id)
+                if (!r) continue
+                const tr = tradedAt(r, P)
+                const thru = side === 'back' ? (r[1] ?? 0) >= P : !!r[3] && r[3] <= P
+                const hit = thru || (model === 'queue' && tr !== null && tr - t0! >= ahead! + 2) || (model === 'touch' && (r[5] === P || (tr !== null && t0 !== null && tr > t0)))
+                if (hit) { fillMin = T - seq[j].min; fillIdx = j; break }
+              }
+              const c = fCell(`${band}|${quiet}|${level}|${model}`)
+              c.n++
+              for (const [k, lim] of [[0, 1], [1, 3], [2, 5], [3, 10]] as const) if (fillMin !== null && fillMin <= lim) c.within[k]++
+              const sgn = side === 'back' ? -1 : 1                // backing gains when the price shortens (tick index falls)
+              if (fillIdx >= 0) { const mk = tickAfter(fillIdx, id, 5); if (mk !== null) c.after.push(sgn * (mk - tickIndex(P))) }
+              else { const mk = tickAfter(i0, id, 10); if (mk !== null) c.missed.push(sgn * (mk - m0)) }
+            }
+          }
+        }
+      }
       // ---- volatility and option checks on real prices: top six runners 30 minutes out, minute by minute
       {
         const at30 = byMin.get(30) ?? byMin.get(31) ?? byMin.get(29)
@@ -2294,6 +2461,8 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
   L.push('**Knock-on against own-news drifts on real prices** (8+ ticks in 3 minutes on the midpoint, still out a minute later; close after 10). Knock-on: 60%+ of the lost chance is explained by money going on to the others; own news: under 25%. The 100% idea says knock-on drifts should come back and own-news drifts shouldn\'t.', '',
     table(['Drift', 'Signals', 'Taking prices: return', 'p', 'Offering prices: filled', 'Offering: return', 'p'], (['knock', 'mixed', 'own'] as const).map(c => { const x = driftCls[c]; return [c === 'knock' ? 'Knock-on (others were backed)' : c === 'own' ? 'Own news (nothing else steamed)' : 'Mixed', x.n, x.taker.length ? pct(avg(x.taker), 2) : '–', x.taker.length > 2 ? pfmt(pOf(tStat(x.taker))) : '–', x.n ? `${Math.round(x.maker.length / x.n * 100)}%` : '–', x.maker.length ? pct(avg(x.maker), 2) : '–', x.maker.length > 2 ? pfmt(pOf(tStat(x.maker))) : '–'] })), '')
   L.push(...recordedVolatilityLines(V))
+  L.push(...quotingLines(Q, qTraded))
+  L.push(...fillLines(F))
   const groups = ['Shortened 5%+ in the last 5 min', 'Steady', 'Drifted 5%+ in the last 5 min']
   L.push('**Market support in the last 5 minutes** (back at Betfair SP):', '', table(['Group', 'Runners', 'Won', 'Return at SP', 'p'], groups.map(g => {
     const xs = support.filter(x => x.group === g).map(x => x.ret)

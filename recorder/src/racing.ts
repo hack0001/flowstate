@@ -29,7 +29,7 @@ type RawCat = {
 type RawBook = {
   marketId: string; status: string; inplay: boolean; totalMatched?: number
   runners: { selectionId: number; status: string; lastPriceTraded?: number; sp?: { actualSP?: number | string }
-    ex?: { availableToBack?: { price: number; size: number }[]; availableToLay?: { price: number; size: number }[] } }[]
+    ex?: { availableToBack?: { price: number; size: number }[]; availableToLay?: { price: number; size: number }[]; tradedVolume?: { price: number; size: number }[] } }[]
 }
 
 type Race = {
@@ -73,6 +73,7 @@ export type PriceHooks = {
 
 export class RacingRecorder {
   races = new Map<string, Race>()
+  tradedOk = true                          // false once Betfair refuses traded money (EX_TRADED) on this key
   hooks: PriceHooks | null = null              // e.g. the fade-drift paper bot
   private settled = new Set<string>()    // races already finished with: never pick them up again
   lastOkAt = 0
@@ -167,13 +168,25 @@ export class RacingRecorder {
     const at = new Date(now).toISOString()
     const snaps: SnapRec[] = []
     const offs: { id: string; offAt: string }[] = []
-    for (let i = 0; i < due.length; i += 40) {          // 40 markets keeps each request inside Betfair's size limit
-      const chunk = due.slice(i, i + 40)
+    // Top 3 prices each side plus money traded at each price (weight 20 a market, so 10 markets a request
+    // stays inside Betfair's limit of 200). If Betfair refuses traded money on this key, fall back to the
+    // top 3 prices alone (weight 5, 40 markets a request) and say so once.
+    const per = this.tradedOk ? 10 : 40
+    for (let i = 0; i < due.length; i += per) {
+      const chunk = due.slice(i, i + per)
       try {
-        const books = await this.bf.read<RawBook[]>('listMarketBook', {
+        const ask = (traded: boolean) => this.bf.read<RawBook[]>('listMarketBook', {
           marketIds: chunk.map(r => r.id),
-          priceProjection: { priceData: ['EX_BEST_OFFERS'], exBestOffersOverrides: { bestPricesDepth: 1 } },
+          priceProjection: { priceData: traded ? ['EX_BEST_OFFERS', 'EX_TRADED'] : ['EX_BEST_OFFERS'], exBestOffersOverrides: { bestPricesDepth: 3 } },
         })
+        let books: RawBook[]
+        if (this.tradedOk) {
+          try { books = await ask(true) } catch (e) {
+            books = await ask(false)                         // throws if prices alone fail too: a real outage
+            this.tradedOk = false
+            log.warn('Prices: Betfair refused traded money on this key; recording the top 3 prices only.', errText(e))
+          }
+        } else books = await ask(false)
         this.ok()
         for (const r of chunk) r.lastPolled = now
         for (const b of books) {

@@ -30,6 +30,18 @@ let failed = false
     })
     ok(`Betfair login works; ${races.length} GB/IE races in the next 24 hours`)
     if (races.length && !races.some(r => (r.totalMatched ?? 0) > 0)) console.log('    (no total matched figures yet; normal well before racing)')
+    // Does this key give traded money and the top 3 prices? (The recorder falls back to prices alone if not.)
+    if (races.length) {
+      try {
+        const books = await bf.read<{ runners: { ex?: { availableToBack?: unknown[]; tradedVolume?: unknown[] } }[] }[]>('listMarketBook', {
+          marketIds: [races[0].marketId], priceProjection: { priceData: ['EX_BEST_OFFERS', 'EX_TRADED'], exBestOffersOverrides: { bestPricesDepth: 3 } },
+        })
+        const rs = books[0]?.runners ?? []
+        const depth = Math.max(0, ...rs.map(r => r.ex?.availableToBack?.length ?? 0))
+        const traded = rs.some(r => (r.ex?.tradedVolume?.length ?? 0) > 0)
+        ok(`Price depth: ${depth} level${depth === 1 ? '' : 's'} each side; traded money per price: ${traded ? 'yes' : 'none yet (normal if nothing has traded, or the key may not include it)'}`)
+      } catch (e) { console.log('  ! Traded money per price refused on this key (the recorder will record the top 3 prices only): ' + errText(e)) }
+    }
   } catch (e) { bad('Betfair: ' + errText(e)) }
 
   // Supabase: tables, a harmless write, and the archive bucket
