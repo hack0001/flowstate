@@ -97,6 +97,7 @@ function CalendarPageInner() {
   const [editStatus, setEditStatus] = useState('Not started')
   const [editStartTime, setEditStartTime] = useState('')
   const [editDurationMin, setEditDurationMin] = useState(TL_DEFAULT_DURATION)
+  const [editAlertMin, setEditAlertMin] = useState<number | null>(null)
   const [savingEdit, setSavingEdit] = useState(false)
   // true when the modal is being used to create a brand-new task (opened by
   // double-clicking empty Timeline space) rather than edit an existing one —
@@ -106,7 +107,7 @@ function CalendarPageInner() {
   const [habits, setHabits] = useState<HabitBlock[]>([])
   const [showHabitModal, setShowHabitModal] = useState(false)
   const [editingHabit, setEditingHabit] = useState<HabitBlock | null>(null)
-  const [habitDraft, setHabitDraft] = useState<{ title:string; emoji:string; color:string; days:number[]; timeLabel:string; durationMin:number }>({ title:'', emoji:'', color:C.cyan, days:[], timeLabel:'', durationMin:30 })
+  const [habitDraft, setHabitDraft] = useState<{ title:string; emoji:string; color:string; days:number[]; timeLabel:string; durationMin:number; alertMin:number|null }>({ title:'', emoji:'', color:C.cyan, days:[], timeLabel:'', durationMin:30, alertMin:null })
   // Reminders
   const [calTab, setCalTab] = useState<'calendar' | 'reminders'>('calendar')
   const [reminders, setReminders] = useState<Reminder[]>([])
@@ -334,6 +335,13 @@ function CalendarPageInner() {
 
   // Push (or remove) a task's Google event. Fire-and-forget: the task itself is
   // already saved, a failed sync just surfaces in the banner.
+  function pushHabit(habitId: string) {
+    if (!gcalOn) return
+    fetch('/api/gcal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'push-habit', habitId }) })
+      .then(async r => { if (!r.ok) setGcalErr(((await r.json().catch(() => ({}))) as { error?: string }).error ?? 'Google Calendar sync failed') })
+      .catch(() => {})
+  }
+
   // Push (or, with no alert set, remove) a reminder's Google Calendar copy so the phone alerts.
   function pushReminder(reminderId: string) {
     if (!gcalOn) return
@@ -357,7 +365,7 @@ function CalendarPageInner() {
     } catch {}
     supabase.from('habit_blocks').select('*').then(({ data }) => {
       if (!data || data.length === 0) return
-      const h = data.map(r => ({ id: r.id, title: r.title, emoji: r.emoji, color: r.color, days: r.days as number[], timeLabel: r.time_label as string, durationMin: (r.duration_min as number | null) ?? 30 }))
+      const h = data.map(r => ({ id: r.id, title: r.title, emoji: r.emoji, color: r.color, days: r.days as number[], timeLabel: r.time_label as string, durationMin: (r.duration_min as number | null) ?? 30, alertMin: (r.alert_min as number | null) ?? null }))
       setHabits(h)
       try { localStorage.setItem('flowstate_cal_habits', JSON.stringify(h)) } catch {}
     })
@@ -728,6 +736,7 @@ function CalendarPageInner() {
     setEditStatus(task.status ?? 'Not started')
     setEditStartTime(task.start_time ?? '')
     setEditDurationMin(task.duration_min ?? TL_DEFAULT_DURATION)
+    setEditAlertMin(task.alert_min ?? null)
   }
 
   // Opens the same edit modal in "create" mode, pre-filled with the date and
@@ -752,6 +761,7 @@ function CalendarPageInner() {
     setEditStatus('Not started')
     setEditStartTime(startTime)
     setEditDurationMin(TL_DEFAULT_DURATION)
+    setEditAlertMin(null)
   }
 
   function closeEditModal() {
@@ -763,7 +773,7 @@ function CalendarPageInner() {
     if (!editingTask || !editTitle.trim()) return
     setSavingEdit(true)
     try {
-      const timeFields = { start_time: editStartTime || null, duration_min: editStartTime ? editDurationMin : null }
+      const timeFields = { start_time: editStartTime || null, duration_min: editStartTime ? editDurationMin : null, alert_min: editAlertMin }
       if (isCreatingTask) {
         const { data, error } = await supabase
           .from('master_tasks')
@@ -819,7 +829,7 @@ function CalendarPageInner() {
 
   function openHabitForm(h: HabitBlock | null) {
     setEditingHabit(h)
-    setHabitDraft(h ? { title:h.title, emoji:h.emoji, color:h.color, days:[...h.days], timeLabel:h.timeLabel, durationMin:h.durationMin ?? 30 } : { title:'', emoji:'', color:C.cyan, days:[], timeLabel:'', durationMin:30 })
+    setHabitDraft(h ? { title:h.title, emoji:h.emoji, color:h.color, days:[...h.days], timeLabel:h.timeLabel, durationMin:h.durationMin ?? 30, alertMin:h.alertMin ?? null } : { title:'', emoji:'', color:C.cyan, days:[], timeLabel:'', durationMin:30, alertMin:30 })
     setShowHabitModal(true)
   }
 
@@ -829,14 +839,14 @@ function CalendarPageInner() {
       id: editingHabit?.id ?? Date.now().toString(),
       title: habitDraft.title.trim(), emoji: habitDraft.emoji,
       color: habitDraft.color, days: habitDraft.days, timeLabel: habitDraft.timeLabel,
-      durationMin: habitDraft.durationMin,
+      durationMin: habitDraft.durationMin, alertMin: habitDraft.alertMin,
     }
     setHabits(prev => {
       const next = editingHabit ? prev.map(x => x.id === h.id ? h : x) : [...prev, h]
       try { localStorage.setItem('flowstate_cal_habits', JSON.stringify(next)) } catch {}
       return next
     })
-    supabase.from('habit_blocks').upsert({ id: h.id, title: h.title, emoji: h.emoji, color: h.color, days: h.days, time_label: h.timeLabel, duration_min: h.durationMin }, { onConflict: 'id' }).then()
+    supabase.from('habit_blocks').upsert({ id: h.id, title: h.title, emoji: h.emoji, color: h.color, days: h.days, time_label: h.timeLabel, duration_min: h.durationMin, alert_min: h.alertMin ?? null }, { onConflict: 'id' }).then(({ error }) => { if (!error) pushHabit(h.id) })
     setShowHabitModal(false)
     setEditingHabit(null)
   }
@@ -847,7 +857,9 @@ function CalendarPageInner() {
       try { localStorage.setItem('flowstate_cal_habits', JSON.stringify(next)) } catch {}
       return next
     })
-    supabase.from('habit_blocks').delete().eq('id', id).then()
+    const removeRow = () => supabase.from('habit_blocks').delete().eq('id', id).then()
+    if (gcalOn) fetch('/api/gcal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'remove-habit', habitId: id }) }).catch(() => {}).finally(removeRow)
+    else removeRow()
   }
 
   function openReminderForm(r: Reminder | null) {
@@ -1355,7 +1367,7 @@ function CalendarPageInner() {
       {<RecommendModal showRecModal={showRecModal} setShowRecModal={setShowRecModal} setRecCandidates={setRecCandidates} openRecommendModal={openRecommendModal} recDateChoice={recDateChoice} recDate={recDate} recLoading={recLoading} recCandidates={recCandidates} selectAllRec={selectAllRec} toggleRecCandidate={toggleRecCandidate} recResult={recResult} confirmRecommend={confirmRecommend} recCommitting={recCommitting} />}
 
       {/* Edit task modal */}
-      {<EditTaskModal editingTask={editingTask} closeEditModal={closeEditModal} isCreatingTask={isCreatingTask} editTitle={editTitle} setEditTitle={setEditTitle} handleSaveEdit={handleSaveEdit} setEditType={setEditType} editType={editType} editDueDate={editDueDate} setEditDueDate={setEditDueDate} editStartTime={editStartTime} setEditStartTime={setEditStartTime} editDurationMin={editDurationMin} setEditDurationMin={setEditDurationMin} editStatus={editStatus} setEditStatus={setEditStatus} setEditUrgency={setEditUrgency} editUrgency={editUrgency} setEditIsFrog={setEditIsFrog} editIsFrog={editIsFrog} handleDeleteFromEdit={handleDeleteFromEdit} savingEdit={savingEdit} />}
+      {<EditTaskModal editingTask={editingTask} closeEditModal={closeEditModal} isCreatingTask={isCreatingTask} editTitle={editTitle} setEditTitle={setEditTitle} handleSaveEdit={handleSaveEdit} setEditType={setEditType} editType={editType} editDueDate={editDueDate} setEditDueDate={setEditDueDate} editStartTime={editStartTime} setEditStartTime={setEditStartTime} editDurationMin={editDurationMin} setEditDurationMin={setEditDurationMin} editStatus={editStatus} setEditStatus={setEditStatus} setEditUrgency={setEditUrgency} editUrgency={editUrgency} setEditIsFrog={setEditIsFrog} editIsFrog={editIsFrog} handleDeleteFromEdit={handleDeleteFromEdit} savingEdit={savingEdit} editAlertMin={editAlertMin} setEditAlertMin={setEditAlertMin} />}
 
       {/* Habit form modal */}
       {<HabitModal showHabitModal={showHabitModal} setShowHabitModal={setShowHabitModal} setEditingHabit={setEditingHabit} editingHabit={editingHabit} habitDraft={habitDraft} setHabitDraft={setHabitDraft} deleteHabit={deleteHabit} saveHabit={saveHabit} />}

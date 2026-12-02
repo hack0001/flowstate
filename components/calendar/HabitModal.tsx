@@ -8,13 +8,14 @@ import { generateDailyPlan, getDailyPlanSettings, saveDailyPlanSettings, getDail
 import { type Reminder, type ReminderRecurrence, reminderOccursOn, describeRecurrence } from '@/lib/reminders'
 import { C } from '@/lib/theme'
 import { MONTHS, DAY_ABBR, Task, HoverTip, OrgMove, OverdueMove, HabitBlock, TYPE_LIMITS, getMondayOfWeek, centeredStart, addDays, toDateStr, rescheduleOptions, fmtWeekRange, TL_START_MIN, TL_END_MIN, TL_SNAP_MIN, TL_ZOOM_LEVELS, TL_DEFAULT_ZOOM_IDX, TL_DEFAULT_DURATION, minutesToHHMM, hhmmToMinutes, parseTimeLabel, TLBlock, autoPlaceTasks, buildOrganisePlan } from '@/lib/calendarUtils'
+import { AlertSelect } from '@/components/calendar/AlertSelect'
 import { TaskCard } from '@/components/calendar/TaskCard'
 import { TimelineBlock } from '@/components/calendar/TimelineBlock'
 import { TimelineDay } from '@/components/calendar/TimelineDay'
 import { QuickAdd } from '@/components/calendar/QuickAdd'
 
 /* props below are the parent page's state/handlers this modal reads */
-export function HabitModal({ showHabitModal, setShowHabitModal, setEditingHabit, editingHabit, habitDraft, setHabitDraft, deleteHabit, saveHabit }: { showHabitModal: boolean; setShowHabitModal: Dispatch<SetStateAction<boolean>>; setEditingHabit: Dispatch<SetStateAction<HabitBlock | null>>; editingHabit: HabitBlock | null; habitDraft: { title: string; emoji: string; color: string; days: number[]; timeLabel: string; durationMin: number; }; setHabitDraft: Dispatch<SetStateAction<{ title: string; emoji: string; color: string; days: number[]; timeLabel: string; durationMin: number; }>>; deleteHabit: (id: string) => void; saveHabit: () => void }) {
+export function HabitModal({ showHabitModal, setShowHabitModal, setEditingHabit, editingHabit, habitDraft, setHabitDraft, deleteHabit, saveHabit }: { showHabitModal: boolean; setShowHabitModal: Dispatch<SetStateAction<boolean>>; setEditingHabit: Dispatch<SetStateAction<HabitBlock | null>>; editingHabit: HabitBlock | null; habitDraft: { title: string; emoji: string; color: string; days: number[]; timeLabel: string; durationMin: number; alertMin: number | null; }; setHabitDraft: Dispatch<SetStateAction<{ title: string; emoji: string; color: string; days: number[]; timeLabel: string; durationMin: number; alertMin: number | null; }>>; deleteHabit: (id: string) => void; saveHabit: () => void }) {
   if (!(showHabitModal)) return null
   return (
     
@@ -55,6 +56,7 @@ export function HabitModal({ showHabitModal, setShowHabitModal, setEditingHabit,
                   })}
                 </div>
               </div>
+              <AlertSelect value={habitDraft.alertMin} onChange={v => setHabitDraft(d => ({ ...d, alertMin: v }))} nullLabel="No alert (not sent to Google)" />
               <div>
                 <label style={{ fontSize:'0.65rem', fontWeight:700, color:C.muted, textTransform:'uppercase', letterSpacing:'0.08em', display:'block', marginBottom:'0.3rem' }}>Time (optional — leave blank for "Anytime")</label>
                 {(() => {

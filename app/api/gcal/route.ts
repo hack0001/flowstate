@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/supabaseServer'
-import { listEvents, upsertTaskEvent, upsertReminderEvent, updateEvent, deleteEvent } from '@/lib/googleCalendar'
+import { listEvents, upsertTaskEvent, upsertReminderEvent, upsertHabitEvent, updateEvent, deleteEvent } from '@/lib/googleCalendar'
 
 // Google Calendar sync endpoints for the Calendar page.
 //   GET  ?from=YYYY-MM-DD&to=YYYY-MM-DD       -> Google events in range (read-only blocks)
@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
   const auth = await requireUser()
   if (!auth.ok) return auth.response
   const body = await req.json().catch(() => ({})) as {
-    action?: string; taskId?: string; reminderId?: string
+    action?: string; taskId?: string; reminderId?: string; habitId?: string
     eventId?: string; title?: string; date?: string; startMin?: number; endMin?: number; allDay?: boolean
   }
 
@@ -36,6 +36,27 @@ export async function POST(req: NextRequest) {
     try {
       if (body.action === 'event-delete') await deleteEvent(body.eventId)
       else await updateEvent(body.eventId, { title: body.title, date: body.date, startMin: body.startMin, endMin: body.endMin, allDay: body.allDay })
+      return NextResponse.json({ ok: true })
+    } catch (e) {
+      return NextResponse.json({ error: e instanceof Error ? e.message : 'Google Calendar error' }, { status: 502 })
+    }
+  }
+
+  // Habit blocks: { action:'push-habit' | 'remove-habit', habitId }
+  if (body.action === 'push-habit' || body.action === 'remove-habit') {
+    if (!body.habitId) return NextResponse.json({ error: 'Missing habitId.' }, { status: 400 })
+    try {
+      const { data: hab } = await auth.supabase.from('habit_blocks').select('*').eq('id', body.habitId).maybeSingle()
+      if (!hab) return NextResponse.json({ ok: true, skipped: 'habit not found' })
+      if (body.action === 'push-habit' && hab.alert_min !== null && hab.alert_min !== undefined) {
+        const id = await upsertHabitEvent(hab)
+        if (id && id !== hab.google_event_id) await auth.supabase.from('habit_blocks').update({ google_event_id: id }).eq('id', hab.id)
+        return NextResponse.json({ ok: true, eventId: id })
+      }
+      if (hab.google_event_id) {
+        await deleteEvent(hab.google_event_id)
+        await auth.supabase.from('habit_blocks').update({ google_event_id: null }).eq('id', hab.id)
+      }
       return NextResponse.json({ ok: true })
     } catch (e) {
       return NextResponse.json({ error: e instanceof Error ? e.message : 'Google Calendar error' }, { status: 502 })

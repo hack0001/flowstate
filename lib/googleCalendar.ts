@@ -46,7 +46,7 @@ export async function listEvents(from: string, to: string): Promise<GcalEvent[]>
   return fetchEvents('primary', from, to, { skipFlowstate: true })
 }
 
-type PushTask = { id: string; title: string; due_date: string | null; start_time: string | null; duration_min: number | null; google_event_id: string | null }
+type PushTask = { id: string; title: string; due_date: string | null; start_time: string | null; duration_min: number | null; google_event_id: string | null; alert_min?: number | null }
 
 /** Create or update the Google event for a timed task. Returns the event id, or null if the task has no time. */
 export async function upsertTaskEvent(t: PushTask): Promise<string | null> {
@@ -60,8 +60,8 @@ export async function upsertTaskEvent(t: PushTask): Promise<string | null> {
     end: { dateTime: `${t.due_date}T${hhmm(endMin)}`, timeZone: CAL_TZ },
     description: 'Scheduled from FlowState',
     extendedProperties: { private: { flowstate: '1', taskId: t.id } },
-    // Phone alert 10 minutes before every timed task FlowState pushes.
-    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }] },
+    // Phone alert: per-task setting (null = 10 min before, -1 = none).
+    reminders: { useDefault: false, overrides: t.alert_min === -1 ? [] : [{ method: 'popup', minutes: t.alert_min ?? 10 }] },
   }
   if (t.google_event_id) {
     const res = await gfetch('/events/' + encodeURIComponent(t.google_event_id), { method: 'PATCH', body: JSON.stringify(body) })
@@ -201,7 +201,7 @@ export async function upsertReminderEvent(r: PushReminder): Promise<string | nul
     recurrence: rruleFor(r.recurrence),
     description: 'Reminder from FlowState',
     extendedProperties: { private: { flowstate: '1', reminderId: r.id } },
-    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: r.alert_min }] },
+    reminders: { useDefault: false, overrides: r.alert_min === -1 ? [] : [{ method: 'popup', minutes: r.alert_min }] },
   }
   if (r.google_event_id) {
     const res = await gfetch('/events/' + encodeURIComponent(r.google_event_id), { method: 'PATCH', body: JSON.stringify(body) })
@@ -210,5 +210,40 @@ export async function upsertReminderEvent(r: PushReminder): Promise<string | nul
   }
   const res = await gfetch('/events', { method: 'POST', body: JSON.stringify(body) })
   if (!res.ok) await fail(res, 'create reminder')
+  return (await res.json()).id as string
+}
+
+export type PushHabit = { id: string; title: string; emoji: string; days: number[]; time_label: string | null; duration_min: number | null; alert_min: number | null; google_event_id: string | null }
+
+/** Repeating weekly Google event for a habit block that has a phone alert. Untimed blocks sit at 09:00. */
+export async function upsertHabitEvent(h: PushHabit): Promise<string | null> {
+  if (h.alert_min === null || h.alert_min === undefined || !h.days?.length) return null
+  const startMin = parseLabel(h.time_label) ?? 9 * 60
+  const endMin = Math.min(startMin + (h.duration_min ?? 30), 24 * 60 - 1)
+  const hhmm = (m: number) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0') + ':00'
+  // First occurrence = the next chosen weekday from today (London date).
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: CAL_TZ })
+  let first = today
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(new Date(today + 'T12:00:00Z').getTime() + i * 86400000)
+    if (h.days.includes(d.getUTCDay())) { first = d.toISOString().slice(0, 10); break }
+  }
+  const BYDAY = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']
+  const body = {
+    summary: (h.emoji ? h.emoji + ' ' : '') + h.title,
+    start: { dateTime: `${first}T${hhmm(startMin)}`, timeZone: CAL_TZ },
+    end: { dateTime: `${first}T${hhmm(endMin)}`, timeZone: CAL_TZ },
+    recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=' + h.days.map(d => BYDAY[d]).join(',')],
+    description: 'Recurring block from FlowState',
+    extendedProperties: { private: { flowstate: '1', habitId: h.id } },
+    reminders: { useDefault: false, overrides: h.alert_min === -1 ? [] : [{ method: 'popup', minutes: h.alert_min }] },
+  }
+  if (h.google_event_id) {
+    const res = await gfetch('/events/' + encodeURIComponent(h.google_event_id), { method: 'PATCH', body: JSON.stringify(body) })
+    if (res.ok) return h.google_event_id
+    if (res.status !== 404 && res.status !== 410) await fail(res, 'update habit')
+  }
+  const res = await gfetch('/events', { method: 'POST', body: JSON.stringify(body) })
+  if (!res.ok) await fail(res, 'create habit')
   return (await res.json()).id as string
 }

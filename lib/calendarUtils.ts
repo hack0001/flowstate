@@ -15,6 +15,7 @@ export type Task = {
   task_type: string | null; is_frog: boolean; why_note: string | null
   notion_id: string | null; notion_url: string | null; priority: string | null
   start_time: string | null; duration_min: number | null
+  alert_min?: number | null
 }
 
 export type HoverTip = { x: number; y: number; color: string; title: string; lines: string[] }
@@ -23,7 +24,7 @@ export type OrgMove = { id: string; from: string; to: string; title: string }
 
 export type OverdueMove = { id: string; title: string; task_type: string | null; fromDate: string; toDate: string; selected: boolean }
 
-export type HabitBlock = { id: string; title: string; emoji: string; color: string; days: number[]; timeLabel: string; durationMin: number }
+export type HabitBlock = { id: string; title: string; emoji: string; color: string; days: number[]; timeLabel: string; durationMin: number; alertMin?: number | null }
 
 export const TYPE_LIMITS: Record<string, number> = { Flow: 2, Personal: 2, Admin: 2, 'Quick Task': 2 }
 

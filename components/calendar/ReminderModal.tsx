@@ -8,6 +8,7 @@ import { generateDailyPlan, getDailyPlanSettings, saveDailyPlanSettings, getDail
 import { type Reminder, type ReminderRecurrence, reminderOccursOn, describeRecurrence } from '@/lib/reminders'
 import { C } from '@/lib/theme'
 import { MONTHS, DAY_ABBR, Task, HoverTip, OrgMove, OverdueMove, HabitBlock, TYPE_LIMITS, getMondayOfWeek, centeredStart, addDays, toDateStr, rescheduleOptions, fmtWeekRange, TL_START_MIN, TL_END_MIN, TL_SNAP_MIN, TL_ZOOM_LEVELS, TL_DEFAULT_ZOOM_IDX, TL_DEFAULT_DURATION, minutesToHHMM, hhmmToMinutes, parseTimeLabel, TLBlock, autoPlaceTasks, buildOrganisePlan } from '@/lib/calendarUtils'
+import { AlertSelect } from '@/components/calendar/AlertSelect'
 import { TaskCard } from '@/components/calendar/TaskCard'
 import { TimelineBlock } from '@/components/calendar/TimelineBlock'
 import { TimelineDay } from '@/components/calendar/TimelineDay'
@@ -105,20 +106,7 @@ export function ReminderModal({ showReminderModal, setShowReminderModal, setEdit
                   </div>
                 )}
               </div>
-              {/* Alert -> pushed to Google Calendar, so the phone notifies */}
-              <div>
-                <label style={{ fontSize:'0.65rem', fontWeight:700, color:C.muted, textTransform:'uppercase', letterSpacing:'0.08em', display:'block', marginBottom:'0.3rem' }}>Phone alert (via Google Calendar)</label>
-                <select value={reminderDraft.alertMin === null ? '' : String(reminderDraft.alertMin)} onChange={e => setReminderDraft(d => ({ ...d, alertMin: e.target.value === '' ? null : Number(e.target.value) }))}
-                  style={{ width:'100%', background:C.surface, border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.text, fontFamily:'inherit', fontSize:'0.825rem', padding:'0.5rem 0.75rem', outline:'none' }}>
-                  <option value="">No alert</option>
-                  <option value="0">At the time</option>
-                  <option value="10">10 minutes before</option>
-                  <option value="30">30 minutes before</option>
-                  <option value="60">1 hour before</option>
-                  <option value="1440">1 day before</option>
-                </select>
-                <p style={{ fontSize:'0.62rem', color:C.muted, margin:'0.3rem 0 0' }}>With no time set, the alert is based on 9:00am.</p>
-              </div>
+              <AlertSelect value={reminderDraft.alertMin} onChange={v => setReminderDraft(d => ({ ...d, alertMin: v }))} nullLabel="No alert (not sent to Google)" />
               {/* Start date */}
               <div>
                 <label style={{ fontSize:'0.65rem', fontWeight:700, color:C.muted, textTransform:'uppercase', letterSpacing:'0.08em', display:'block', marginBottom:'0.3rem' }}>Start date</label>
