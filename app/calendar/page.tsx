@@ -233,14 +233,14 @@ function CalendarPageInner() {
       return next
     })
   }
-  // Click a layer's name to open a scrollable list of its upcoming events (next 12 months).
+  // Click a layer's name to open a scrollable list of its upcoming events (next 2 years).
   const [openLayer, setOpenLayer] = useState<string | null>(null)
   const [openLayerEvents, setOpenLayerEvents] = useState<GEvent[] | null>(null)
   useEffect(() => {
     if (!openLayer) { setOpenLayerEvents(null); return }
     setOpenLayerEvents(null)
     let cancelled = false
-    const to = toDateStr(new Date(Date.now() + 365 * 86400000))
+    const to = toDateStr(new Date(Date.now() + 730 * 86400000))
     fetch(`/api/calendar-layers?from=${todayStr}&to=${to}&layers=${encodeURIComponent(openLayer)}`)
       .then(r => r.json()).then((d: { events?: GEvent[] }) => {
         if (cancelled) return
@@ -1346,7 +1346,7 @@ function CalendarPageInner() {
             </div>
             <div style={{ flex:1, overflowY:'auto', padding:'0.5rem 0.75rem 1rem' }}>
               {evs === null && <p style={{ color:C.muted, fontSize:'0.78rem' }}>Loading…</p>}
-              {evs && evs.length === 0 && <p style={{ color:C.muted, fontSize:'0.78rem' }}>{layerErrs[openLayer] ?? 'Nothing coming up in the next 12 months.'}</p>}
+              {evs && evs.length === 0 && <p style={{ color:C.muted, fontSize:'0.78rem' }}>{layerErrs[openLayer] ?? 'Nothing coming up in the next 2 years.'}</p>}
               {Object.entries(groups).map(([ym, list]) => (
                 <div key={ym}>
                   <p style={{ margin:'0.8rem 0 0.3rem', fontSize:'0.6rem', fontWeight:800, letterSpacing:'0.1em', textTransform:'uppercase', color:C.muted }}>
