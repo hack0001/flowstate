@@ -68,11 +68,22 @@ async function ukHolidays(from: string, to: string): Promise<GcalEvent[]> {
     .map(e => ({ id: 'ukhol-' + e.date, title: '🇬🇧 ' + e.title, date: e.date, startMin: null, endMin: null, allDay: true, link: null }))
 }
 
+// Google's Birthdays calendar (contacts + "birthday" fields). Its id is normally fixed, but if Google
+// refuses it we look for a birthdays-style calendar in the account's own list before giving up.
+async function birthdays(from: string, to: string): Promise<GcalEvent[]> {
+  try { return await listCalendarEvents(BIRTHDAYS_ID, from, to) }
+  catch (first) {
+    const alt = (await listCalendars()).find(c => /^addressbook#/.test(c.id) || /birthday/i.test(c.name))
+    if (!alt) throw new Error('Google\'s Birthdays calendar is not visible to FlowState (' + (first instanceof Error ? first.message.slice(0, 120) : 'unknown') + '). Check Google Calendar > Settings > Birthdays is switched on for this account.')
+    return listCalendarEvents(alt.id, from, to)
+  }
+}
+
 export async function layerEvents(layer: string, from: string, to: string): Promise<GcalEvent[]> {
   if (layer === 'liverpool') return liverpool(from, to)
   if (layer === 'uk') return ukHolidays(from, to)
   if (layer === 'christian') return listCalendarEvents(CHRISTIAN_ID, from, to)
-  if (layer === 'birthdays') return listCalendarEvents(BIRTHDAYS_ID, from, to)
+  if (layer === 'birthdays') return birthdays(from, to)
   if (layer.startsWith('cal:')) return listCalendarEvents(layer.slice(4), from, to)
   return []
 }
