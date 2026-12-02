@@ -4,6 +4,7 @@ import { createSupabaseServiceClient } from '@/lib/supabaseServer'
 import { reminderOccursOn, fetchRemindersRow } from '@/lib/reminders'
 import { listEvents } from '@/lib/googleCalendar'
 import { layerEvents } from '@/lib/calendarLayers'
+import { icloudConfigured, icloudCalendars, icloudEvents, icloudBirthdays } from '@/lib/icloudCalendar'
 
 // Morning summary pushed to your phone, triggered by Vercel Cron (see vercel.json).
 // Delivery is via ntfy. Set NTFY_TOPIC on Vercel. For a PRIVATE topic (recommended): reserve it on your ntfy
@@ -44,7 +45,15 @@ export async function GET(req: NextRequest) {
   let games: { title: string; startMin: number | null }[] = []
   try { games = await layerEvents('liverpool', today, today) } catch { /* ignore */ }
 
+  // iCloud calendars (Family, Work, Home...) and contact birthdays, when connected.
+  const icl: { title: string; startMin: number | null }[] = []
+  if (icloudConfigured()) {
+    try { for (const c of await icloudCalendars()) { try { icl.push(...await icloudEvents(c.href, today, today)) } catch { /* skip */ } } } catch { /* ignore */ }
+    try { icl.push(...await icloudBirthdays(today, today)) } catch { /* ignore */ }
+  }
+
   const timed = [
+    ...icl.map(e => ({ t: e.startMin, text: e.title })),
     ...events.map(e => ({ t: e.startMin, text: e.title })),
     ...games.map(e => ({ t: e.startMin, text: e.title })),
     ...todays.map(r => ({ t: r.timeLabel ? Number(r.timeLabel.slice(0, 2)) * 60 + Number(r.timeLabel.slice(3, 5)) || null : null, text: (r.emoji ? r.emoji + ' ' : '') + r.title })),

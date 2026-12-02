@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/supabaseServer'
 import { availableLayers, layerEvents } from '@/lib/calendarLayers'
+import { icloudConfigured, icloudCalendars, icloudEvents, icloudSearch } from '@/lib/icloudCalendar'
 import { listCalendars, listCalendarEvents, searchEvents, testWriteAccess } from '@/lib/googleCalendar'
 
 // GET ?list=1                              -> which layers exist (fixed ones + your other Google calendars)
@@ -32,7 +33,18 @@ export async function GET(req: NextRequest) {
       const { error } = await auth.supabase.from(table).select(col).limit(1)
       if (error) out.missingColumns.push(table + '.' + col)
     }
-    return NextResponse.json(out)
+    const icloud: { configured: boolean; calendars: { name: string; next90?: string }[]; error?: string } = { configured: icloudConfigured(), calendars: [] }
+    if (icloud.configured) {
+      try {
+        const from = new Date().toISOString().slice(0, 10), to = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10)
+        for (const c of await icloudCalendars()) {
+          const row: { name: string; next90?: string } = { name: c.name }
+          try { row.next90 = (await icloudEvents(c.href, from, to)).length + ' events in the next 90 days' } catch (e) { row.next90 = 'CANNOT READ: ' + (e instanceof Error ? e.message : 'error') }
+          icloud.calendars.push(row)
+        }
+      } catch (e) { icloud.error = e instanceof Error ? e.message : 'failed' }
+    }
+    return NextResponse.json({ ...out, icloud })
   }
   const search = q.get('search')?.trim()
   if (search) {
@@ -40,6 +52,10 @@ export async function GET(req: NextRequest) {
     const events: { id: string; title: string; date: string; startMin: number | null; allDay: boolean; cal: string }[] = []
     try { events.push(...await searchEvents(search)) } catch { /* Google not reachable: still search the rest */ }
     const lo = search.toLowerCase(), from = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10), to = new Date(Date.now() + 730 * 86400000).toISOString().slice(0, 10)
+    if (icloudConfigured()) {
+      const f = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10), t = new Date(Date.now() + 730 * 86400000).toISOString().slice(0, 10)
+      for (const e of await icloudSearch(search, f, t)) events.push({ id: 'ic' + e.id, title: e.title, date: e.date, startMin: e.startMin, allDay: e.allDay, cal: e.cal })
+    }
     for (const [layer, cal] of [['liverpool', 'Liverpool FC'], ['uk', 'UK holidays']] as const) {
       try { for (const e of await layerEvents(layer, from, to)) if (e.title.toLowerCase().includes(lo)) events.push({ id: layer + e.id, title: e.title, date: e.date, startMin: e.startMin, allDay: e.allDay, cal }) } catch { /* ignore */ }
     }

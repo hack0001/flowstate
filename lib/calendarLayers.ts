@@ -1,4 +1,5 @@
 import { listCalendars, listCalendarEvents, type GcalEvent } from '@/lib/googleCalendar'
+import { icloudConfigured, icloudCalendars, icloudEvents, icloudBirthdays } from '@/lib/icloudCalendar'
 
 // Optional read-only "layers" shown on the FlowState calendar, each switchable on/off.
 //   liverpool   every fixture (league, Europe, both cups) from the public Google "Liverpool" calendar, with a league+UCL feed as backup
@@ -24,10 +25,19 @@ export async function availableLayers(): Promise<{ layers: LayerInfo[]; error?: 
     const extra = cals
       .filter(c => !c.primary && c.id !== CHRISTIAN_ID && c.id !== BIRTHDAYS_ID && !/#holiday@|^addressbook#/.test(c.id))
       .map(c => ({ id: 'cal:' + c.id, name: c.name, color: c.color }))
-    return { layers: [...FIXED, ...extra] }
+    return { layers: [...FIXED, ...extra, ...(await icloudLayers())] }
   } catch (e) {
-    return { layers: FIXED, error: e instanceof Error ? e.message : 'Google Calendar unavailable' }
+    return { layers: [...FIXED, ...(await icloudLayers())], error: e instanceof Error ? e.message : 'Google Calendar unavailable' }
   }
+}
+
+// iCloud calendars (Family, Work, Home ...) + contact birthdays, when ICLOUD_APPLE_ID / ICLOUD_APP_PASSWORD are set.
+async function icloudLayers(): Promise<LayerInfo[]> {
+  if (!icloudConfigured()) return []
+  try {
+    const cals = await icloudCalendars()
+    return [...cals.map(c => ({ id: 'ic:' + c.href, name: c.name + ' (iCloud)', color: c.color })), { id: 'icbday', name: 'Contact birthdays (iCloud)', color: '#ec4899' }]
+  } catch { return [] }
 }
 
 const dateIn = (d: Date, tz: string) => d.toLocaleDateString('en-CA', { timeZone: tz })
@@ -96,6 +106,8 @@ export async function layerEvents(layer: string, from: string, to: string): Prom
   if (layer === 'uk') return ukHolidays(from, to)
   if (layer === 'christian') return listCalendarEvents(CHRISTIAN_ID, from, to)
   if (layer === 'birthdays') return birthdays(from, to)
+  if (layer === 'icbday') return icloudBirthdays(from, to)
+  if (layer.startsWith('ic:')) return icloudEvents(layer.slice(3), from, to)
   if (layer.startsWith('cal:')) return listCalendarEvents(layer.slice(4), from, to)
   return []
 }
