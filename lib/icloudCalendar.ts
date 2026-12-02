@@ -54,7 +54,7 @@ export async function icloudCalendars(): Promise<ICloudCal[]> {
   const out: ICloudCal[] = []
   for (const r of all(xml, 'response')) {
     const rt = tag(r, 'resourcetype') ?? ''
-    if (!/<(?:\w+:)?calendar\s*\/?>/i.test(rt)) continue
+    if (!/<(?:\w+:)?calendar(?:\s[^>]*)?\/?>/i.test(rt)) continue
     const comps = tag(r, 'supported-calendar-component-set')
     if (comps && !/VEVENT/i.test(comps)) continue   // reminders lists etc.
     const href = hrefIn(r); if (!href) continue
