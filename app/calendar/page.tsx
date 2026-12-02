@@ -324,8 +324,9 @@ function CalendarPageInner() {
     let cancelled = false
     const to = toDateStr(new Date(Date.now() + 730 * 86400000))
     fetch(`/api/calendar-layers?from=${todayStr}&to=${to}&layers=${encodeURIComponent(openLayer)}`)
-      .then(r => r.json()).then((d: { events?: GEvent[] }) => {
+      .then(r => r.json()).then((d: { events?: GEvent[]; errors?: Record<string, string> }) => {
         if (cancelled) return
+        if (d.errors?.[openLayer]) setLayerErrs(p => ({ ...p, [openLayer]: d.errors![openLayer] }))
         setOpenLayerEvents([...(d.events ?? [])].sort((a, b) => a.date.localeCompare(b.date) || (a.startMin ?? -1) - (b.startMin ?? -1)))
       }).catch(() => { if (!cancelled) setOpenLayerEvents([]) })
     return () => { cancelled = true }

@@ -238,7 +238,17 @@ const wallToInstantSafe = (w: When) => {
 
 const stamp = (d: string, end = false) => d.replace(/-/g, '') + (end ? 'T235959Z' : 'T000000Z')
 
+// iCloud can refuse very long ranges, so ask in ~4-month windows and merge.
 export async function icloudEvents(calHref: string, from: string, to: string): Promise<GcalEvent[]> {
+  const windows: [string, string][] = []
+  for (let s = from; s <= to; s = addD(s, 121)) windows.push([s, addD(s, 120) < to ? addD(s, 120) : to])
+  const seen = new Set<string>(), out: GcalEvent[] = []
+  for (const part of await Promise.all(windows.map(([a, b]) => icloudEventsRange(calHref, a, b))))
+    for (const e of part) if (!seen.has(e.id)) { seen.add(e.id); out.push(e) }
+  return out.sort((a, b) => a.date.localeCompare(b.date) || (a.startMin ?? -1) - (b.startMin ?? -1))
+}
+
+async function icloudEventsRange(calHref: string, from: string, to: string): Promise<GcalEvent[]> {
   const cals = await icloudCalendars()
   if (!cals.some(c => c.href === calHref)) throw new Error('iCloud calendar not found (it may have been removed or unshared)')
   // Ask a day either side so timezone shifts and multi-day events are not missed; expand() trims precisely.
