@@ -240,8 +240,11 @@ function CalendarPageInner() {
   async function runDiag() {
     setDiag('Checking…')
     try {
-      const d = await fetch('/api/calendar-layers?diagnose=1').then(r => r.json()) as { account: string | null; calendars: { name: string; id: string; role?: string; hidden?: boolean; next90?: string }[]; calendarError?: string; writeTest?: string; missingColumns: string[] }
+      const d = await fetch('/api/calendar-layers?diagnose=1').then(r => r.json()) as { account: string | null; calendars: { name: string; id: string; role?: string; hidden?: boolean; next90?: string }[]; calendarError?: string; writeTest?: string; missingColumns: string[]; icloud?: { configured: boolean; calendars: { name: string; next90?: string }[]; error?: string } }
       setDiag([
+        !d.icloud?.configured ? 'iCloud: NOT CONNECTED — the server has no ICLOUD_APPLE_ID / ICLOUD_APP_PASSWORD (add both in Vercel for Production, then redeploy).'
+          : d.icloud.error ? 'iCloud: FAILED — ' + d.icloud.error
+          : 'iCloud calendars (' + d.icloud.calendars.length + '):\n' + d.icloud.calendars.map(c => ' • ' + c.name + (c.next90 ? ' — ' + c.next90 : '')).join('\n'),
         'Google account FlowState reads: ' + (d.account ?? 'not set'),
         d.calendarError ? 'Calendar access FAILED: ' + d.calendarError : 'Calendars it can see (' + d.calendars.length + '):\n' + d.calendars.map(c => ' • ' + c.name + (c.role ? ' [' + c.role + ']' : '') + (c.hidden ? ' (hidden)' : '') + (c.next90 ? ' — ' + c.next90 : '')).join('\n'),
         'Write test: ' + (d.writeTest ?? 'not run'),
