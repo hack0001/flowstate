@@ -1,6 +1,7 @@
 'use client'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useRouter } from 'next/navigation'
+import { planOrganise } from '@/lib/organiseDay'
 import { supabase } from '@/lib/supabase'
 import { C } from '@/lib/theme'
 import { type Reminder, type ReminderRecurrence, reminderOccursOn } from '@/lib/reminders'
@@ -172,6 +173,28 @@ export default function CalPage() {
   const markDone = (t: Task) => patchTask(t, { status: 'Done' }, 'remove')
   const moveToToday = (t: Task) => patchTask(t, { due_date: todayStr }, 'push')
 
+  // ---- Organise: today = everything not ticked off gets a block from NOW; other days = unscheduled tasks ----
+  const [toast, setToast] = useState<{ msg: string; undo?: { id: string; start_time: string | null; duration_min: number | null }[] } | null>(null)
+  useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(null), 12000); return () => clearTimeout(id) }, [toast])
+  async function organise() {
+    const fixed: [number, number][] = timed.filter(i => i.kind === 'gcal' || i.kind === 'layer' || i.kind === 'habit').map(i => [i.start as number, i.end ?? (i.start as number) + 30])
+    const { plan, unplaced, moved } = planOrganise({ date, todayStr, now: new Date(), tasks, fixed })
+    if (moved === 0) { setToast({ msg: date === todayStr ? 'Nothing left to organise today.' : 'Every task on this day already has a time.' }); return }
+    if (plan.length === 0) { setToast({ msg: 'No free time left (until 22:00).' }); return }
+    const undo = plan.map(p => ({ id: p.task.id, start_time: p.task.start_time, duration_min: p.task.duration_min }))
+    setTasks(prev => prev.map(t => { const p = plan.find(x => x.task.id === t.id); return p ? { ...t, start_time: minutesToHHMM(p.start), duration_min: p.dur } : t }))
+    await Promise.all(plan.map(p => supabase.from('master_tasks').update({ start_time: minutesToHHMM(p.start), duration_min: p.dur }).eq('id', p.task.id)))
+    plan.forEach(p => syncTask(p.task.id))
+    setToast({ msg: 'Organised ' + plan.length + ' task' + (plan.length === 1 ? '' : 's') + (unplaced ? ' (' + unplaced + ' did not fit)' : '') + '. Tap one to adjust.', undo })
+  }
+  async function undoOrganise() {
+    const u = toast?.undo; if (!u) return
+    setToast(null)
+    setTasks(prev => prev.map(t => { const x = u.find(y => y.id === t.id); return x ? { ...t, start_time: x.start_time, duration_min: x.duration_min } : t }))
+    await Promise.all(u.map(x => supabase.from('master_tasks').update({ start_time: x.start_time, duration_min: x.duration_min }).eq('id', x.id)))
+    u.forEach(x => syncTask(x.id, x.start_time ? 'push' : 'remove'))
+  }
+
   // ---- swipe between days ----
   const touch = useRef<{ x: number; y: number } | null>(null)
   const shift = (n: number) => setDate(toDateStr(addDays(parseDate(date), n)))
@@ -225,6 +248,7 @@ export default function CalPage() {
           </div>
           <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.5rem' }}>
             {date !== todayStr && <button onClick={() => setDate(todayStr)} style={btn()}>Today</button>}
+            <button onClick={organise} style={btn()}>✨ Organise</button>
             <button onClick={() => setShowLayers(v => !v)} style={btn(showLayers)}>Calendars</button>
             <a href="/calendar" style={{ ...btn(), textDecoration: 'none', marginLeft: 'auto' }}>Full calendar</a>
           </div>
@@ -294,6 +318,12 @@ export default function CalPage() {
       {/* add button */}
       <button onClick={() => setSheet('new')} aria-label="Add" style={{ position: 'fixed', right: '1.1rem', bottom: 'calc(1.2rem + env(safe-area-inset-bottom))', width: 58, height: 58, borderRadius: 29, background: C.cyan, color: '#001018', border: 'none', fontSize: '2rem', fontWeight: 400, boxShadow: '0 6px 20px #00000088', cursor: 'pointer', zIndex: 20 }}>+</button>
 
+      {toast && (
+        <div style={{ position: 'fixed', left: '0.8rem', right: '5.5rem', bottom: 'calc(1.2rem + env(safe-area-inset-bottom))', zIndex: 30, display: 'flex', alignItems: 'center', gap: '0.6rem', padding: '0.6rem 0.8rem', background: C.card, border: '1px solid ' + C.border, borderRadius: '0.8rem', boxShadow: '0 6px 20px #000a', fontSize: '0.8rem' }}>
+          <span style={{ flex: 1 }}>{toast.msg}</span>
+          {toast.undo && <button onClick={undoOrganise} style={{ ...btn(), color: C.cyan, padding: '0.3rem 0.6rem', fontSize: '0.76rem' }}>Undo</button>}
+        </div>
+      )}
       {sheet && <Sheet item={sheet} date={date} todayStr={todayStr} onClose={() => setSheet(null)} onSaved={() => { setSheet(null); load() }} patchTask={patchTask} syncTask={syncTask} reloadGcal={() => { setGcal([]); fetch(`/api/gcal?from=${date}&to=${date}`).then(r => r.json()).then((b: { events?: GEvent[] }) => setGcal(b.events ?? [])).catch(() => { /* ignore */ }) }} setErr={setErr} />}
     </div>
   )

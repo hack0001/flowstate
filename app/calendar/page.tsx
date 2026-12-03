@@ -8,6 +8,7 @@ import { type Reminder, type ReminderRecurrence, reminderOccursOn, describeRecur
 
 import { C } from '@/lib/theme'
 import { GEvent, MONTHS, DAY_ABBR, Task, HoverTip, OrgMove, OverdueMove, HabitBlock, TYPE_LIMITS, getMondayOfWeek, centeredStart, addDays, toDateStr, rescheduleOptions, fmtWeekRange, GCAL_COLOR, TL_START_MIN, TL_FOCUS_MIN, TL_END_MIN, TL_SNAP_MIN, TL_ZOOM_LEVELS, TL_DEFAULT_ZOOM_IDX, TL_DEFAULT_DURATION, minutesToHHMM, hhmmToMinutes, parseTimeLabel, TLBlock, autoPlaceTasks, buildOrganisePlan } from '@/lib/calendarUtils'
+import { planOrganise } from '@/lib/organiseDay'
 import { TaskCard } from '@/components/calendar/TaskCard'
 import { TimelineBlock } from '@/components/calendar/TimelineBlock'
 import { TimelineDay } from '@/components/calendar/TimelineDay'
@@ -455,45 +456,21 @@ function CalendarPageInner() {
   // ---- "Organise" a day: every unscheduled task on that day gets a clear time block (stays on the same day) ----
   const [orgToast, setOrgToast] = useState<{ msg: string; undo?: { id: string; date: string; start_time: string | null; duration_min: number | null }[] } | null>(null)
   async function organiseDay(date: string) {
-    const dayTasks = (weekTasks[date] ?? []).filter(t => t.status !== 'Done')
-    const todo = dayTasks.filter(t => !t.start_time)
-    if (todo.length === 0) { setOrgToast({ msg: 'Every task on this day already has a time.' }); return }
-    const now = new Date()
-    const nowM = date === todayStr ? Math.ceil((now.getHours() * 60 + now.getMinutes() + 5) / 15) * 15 : 0
-    const WIN_START = Math.max(8 * 60, nowM), WIN_END = 22 * 60
     const dow = new Date(date + 'T12:00:00').getDay()
-    const busy: [number, number][] = []
-    for (const t of dayTasks) if (t.start_time) { const s = hhmmToMinutes(t.start_time.slice(0, 5)); if (s !== null) busy.push([s, s + (t.duration_min ?? TL_DEFAULT_DURATION)]) }
+    const fixed: [number, number][] = []
     for (const g of [...(gcalByDate[date] ?? []), ...(layerByDate[date] ?? [])]) {
       if (g.allDay || g.startMin === null || (g.startMin <= 30 && (g.endMin ?? 0) >= 23 * 60)) continue
       if (ticks.includes(date + '|' + ((g.layer ? 'l' : 'g') + g.id))) continue
-      busy.push([g.startMin, g.endMin ?? g.startMin + 30])
+      fixed.push([g.startMin, g.endMin ?? g.startMin + 30])
     }
-    for (const h of habits) if (h.days.includes(dow)) { const m = parseTimeLabel(h.timeLabel); if (m !== null) busy.push([m, m + (h.durationMin ?? 30)]) }
-    const rank = (t: Task) => (t.is_frog ? 0 : t.task_type === 'Flow' ? 1 : t.task_type === 'Quick Task' ? 2 : t.task_type === 'Admin' ? 3 : t.task_type === 'Personal' ? 4 : 5)
-    const prefer = (t: Task) => (t.task_type === 'Flow' || t.is_frog ? 9 * 60 : t.task_type === 'Personal' || t.task_type === 'Admin' ? 17 * 60 : 12 * 60)
-    const findSlot = (from: number, dur: number): number | null => {
-      let cur = Math.ceil(Math.max(from, WIN_START) / 15) * 15
-      for (const [s, e] of [...busy].sort((a, b) => a[0] - b[0])) {
-        if (e <= cur) continue
-        if (cur + dur <= s) break
-        cur = Math.ceil((e + 5) / 15) * 15
-      }
-      return cur + dur <= WIN_END ? cur : null
-    }
-    const plan: { t: Task; start: number; dur: number }[] = []
-    let unplaced = 0
-    for (const t of [...todo].sort((a, b) => rank(a) - rank(b))) {
-      const dur = t.duration_min ?? (t.task_type === 'Flow' ? 60 : TL_DEFAULT_DURATION)
-      const start = findSlot(prefer(t), dur) ?? findSlot(0, dur)
-      if (start === null) { unplaced++; continue }
-      busy.push([start, start + dur]); plan.push({ t, start, dur })
-    }
-    if (plan.length === 0) { setOrgToast({ msg: 'No free time left that day (08:00-22:00).' }); return }
-    const undo = plan.map(p => ({ id: p.t.id, date, start_time: p.t.start_time, duration_min: p.t.duration_min }))
-    setWeekTasks(prev => ({ ...prev, [date]: (prev[date] ?? []).map(t => { const p = plan.find(x => x.t.id === t.id); return p ? { ...t, start_time: minutesToHHMM(p.start), duration_min: p.dur } : t }) }))
-    await Promise.all(plan.map(p => supabase.from('master_tasks').update({ start_time: minutesToHHMM(p.start), duration_min: p.dur }).eq('id', p.t.id)))
-    plan.forEach(p => syncTask(p.t.id))
+    for (const h of habits) if (h.days.includes(dow)) { const m = parseTimeLabel(h.timeLabel); if (m !== null) fixed.push([m, m + (h.durationMin ?? 30)]) }
+    const { plan, unplaced, moved } = planOrganise({ date, todayStr, now: new Date(), tasks: weekTasks[date] ?? [], fixed })
+    if (moved === 0) { setOrgToast({ msg: date === todayStr ? 'Nothing left to organise today.' : 'Every task on this day already has a time.' }); return }
+    if (plan.length === 0) { setOrgToast({ msg: 'No free time left (until 22:00).' }); return }
+    const undo = plan.map(p => ({ id: p.task.id, date, start_time: p.task.start_time, duration_min: p.task.duration_min }))
+    setWeekTasks(prev => ({ ...prev, [date]: (prev[date] ?? []).map(t => { const p = plan.find(x => x.task.id === t.id); return p ? { ...t, start_time: minutesToHHMM(p.start), duration_min: p.dur } : t }) }))
+    await Promise.all(plan.map(p => supabase.from('master_tasks').update({ start_time: minutesToHHMM(p.start), duration_min: p.dur }).eq('id', p.task.id)))
+    plan.forEach(p => syncTask(p.task.id))
     setOrgToast({ msg: 'Organised ' + plan.length + ' task' + (plan.length === 1 ? '' : 's') + (unplaced ? ' (' + unplaced + ' did not fit)' : '') + '. Drag to refine.', undo })
   }
   async function undoOrganise() {
