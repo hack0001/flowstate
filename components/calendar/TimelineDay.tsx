@@ -70,7 +70,10 @@ export function TimelineDay({
   const timedReminders = reminders.map(r => ({ r, min: parseTimeLabel(r.timeLabel) })).filter(x => x.min !== null) as { r: Reminder; min: number }[]
   const anytimeReminders = reminders.filter(r => parseTimeLabel(r.timeLabel) === null)
   // Reminders live in the strip at the top of the day (with their time shown), not as blocks in the grid.
-  void timedReminders; void anytimeReminders
+  // Reminders marked "take up its time" (and with a time) are blocks in the grid; the rest stay as chips in the strip.
+  const blockReminders = timedReminders.filter(x => x.r.asBlock)
+  const reminderBlocks: TLBlock[] = blockReminders.map(({ r, min }) => ({ id:'r-'+r.id, kind:'reminder', title:(r.emoji?r.emoji+' ':'')+r.title, color:r.color, start:min, duration:r.durationMin ?? 30, timed:true, reminder:r }))
+  void anytimeReminders
   const timedHabits = habits.map(h => ({ h, min: parseTimeLabel(h.timeLabel) })).filter(x => x.min !== null) as { h: HabitBlock; min: number }[]
   const anytimeHabits = habits.filter(h => parseTimeLabel(h.timeLabel) === null)
   const habitBlocks: TLBlock[] = timedHabits.map(({ h, min }) => ({ id:'h-'+h.id, kind:'habit', title:(h.emoji?h.emoji+' ':'')+h.title, color:h.color, start:min, duration:h.durationMin ?? 30, timed:true, habit:h }))
@@ -81,7 +84,7 @@ export function TimelineDay({
   const gcalBlocks: TLBlock[] = gcalTimed.map(g => ({ id:'g-'+g.id, kind:'gcal', title:g.title, color:g.color ?? GCAL_COLOR, start:g.startMin as number, duration:Math.max(15, (g.endMin ?? (g.startMin as number) + 30) - (g.startMin as number)), timed:true, gcal:g }))
   const gcalAllDay = gcal.filter(isAllDay)
 
-  const laidOut = layoutTimelineBlocks([...taskBlocks, ...habitBlocks, ...gcalBlocks])
+  const laidOut = layoutTimelineBlocks([...taskBlocks, ...reminderBlocks, ...habitBlocks, ...gcalBlocks])
   // Auto-placed (unscheduled) tasks stack sequentially from their type's
   // anchor time and can run past TL_END_MIN on a busy day (e.g. several
   // Personal/Admin tasks all anchored at 19:00). Grow the grid to fit
@@ -93,7 +96,7 @@ export function TimelineDay({
   const hours = Array.from({ length: Math.ceil((effectiveEndMin - TL_START_MIN) / 60) + 1 }, (_, i) => TL_START_MIN + i * 60)
   const gridHeight = (effectiveEndMin - TL_START_MIN) * pxPerMin
   // Top strip: all-day events (birthdays, holidays...), then reminders (earliest first), then untimed routines.
-  const sortedReminders = [...reminders].sort((a, b) => (parseTimeLabel(a.timeLabel) ?? -1) - (parseTimeLabel(b.timeLabel) ?? -1))
+  const sortedReminders = reminders.filter(r => !(r.asBlock && parseTimeLabel(r.timeLabel) !== null)).sort((a, b) => (parseTimeLabel(a.timeLabel) ?? -1) - (parseTimeLabel(b.timeLabel) ?? -1))
   const anytimeItems = [...gcalAllDay.map(g => ({ kind:'gcal' as const, g })), ...sortedReminders.map(r => ({ kind:'reminder' as const, r })), ...anytimeHabits.map(h => ({ kind:'habit' as const, h }))]
   const tickBtn = (key: string, color: string) => onTick ? (
     <span role="button" title={isTk(key) ? 'Untick' : 'Tick off (hides it)'} onClick={e => { e.stopPropagation(); onTick(key) }}
@@ -181,11 +184,12 @@ export function TimelineDay({
                 }
                 onTick={
                   b.kind === 'task' && b.task && onTickTask ? () => onTickTask(b.task!)
+                  : b.kind === 'reminder' && b.reminder && onTick ? () => onTick('r' + b.reminder!.id)
                   : b.kind === 'habit' && b.habit && onTick ? () => onTick('h' + b.habit!.id)
                   : b.kind === 'gcal' && b.gcal && onTick ? () => onTick(gk(b.gcal!))
                   : undefined
                 }
-                ticked={(b.kind === 'habit' && b.habit && isTk('h' + b.habit.id)) || (b.kind === 'gcal' && !!b.gcal && isTk(gk(b.gcal)))}
+                ticked={(b.kind === 'reminder' && !!b.reminder && isTk('r' + b.reminder.id)) || (b.kind === 'habit' && b.habit && isTk('h' + b.habit.id)) || (b.kind === 'gcal' && !!b.gcal && isTk(gk(b.gcal)))}
                 onMoveDay={newDate => onMoveItemDay(b, date, newDate)}
                 onOpen={() => {
                   if (b.kind === 'task' && b.task) onOpenTask(b.task)

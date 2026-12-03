@@ -12,7 +12,7 @@ import { type Task, type HabitBlock, type GEvent, DAY_ABBR, MONTHS, addDays, toD
 
 type Item = {
   key: string; kind: 'task' | 'reminder' | 'habit' | 'gcal' | 'layer'; title: string; color: string
-  start: number | null; end: number | null; allDay: boolean; done?: boolean; sub?: string
+  start: number | null; end: number | null; allDay: boolean; done?: boolean; sub?: string; block?: boolean
   task?: Task; gcal?: GEvent
 }
 type LayerInfo = { id: string; name: string; color: string }
@@ -65,7 +65,7 @@ export default function CalPage() {
   const loadRH = useCallback(() => {
     supabase.from('reminders').select('*').then(({ data }) => {
       if (!data) return
-      setReminders(data.map(row => ({ id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date as string, recurrence: row.recurrence as ReminderRecurrence, timeLabel: (row.time_label as string) ?? '', durationMin: (row.duration_min as number | null) ?? 30, alertMin: (row.alert_min as number | null) ?? null })))
+      setReminders(data.map(row => ({ id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date as string, recurrence: row.recurrence as ReminderRecurrence, timeLabel: (row.time_label as string) ?? '', durationMin: (row.duration_min as number | null) ?? 30, alertMin: (row.alert_min as number | null) ?? null, asBlock: !!row.show_block })))
     })
     supabase.from('habit_blocks').select('*').then(({ data }) => {
       if (!data) return
@@ -136,7 +136,7 @@ export default function CalPage() {
     }
     for (const r of reminders) if (reminderOccursOn(r, date)) {
       const s = parseTimeLabel(r.timeLabel)
-      items.push({ key: 'r' + r.id, kind: 'reminder', title: (r.emoji ? r.emoji + ' ' : '') + r.title, color: r.color || C.amber, start: s, end: s !== null ? s + r.durationMin : null, allDay: false, sub: 'Reminder' })
+      items.push({ key: 'r' + r.id, kind: 'reminder', title: (r.emoji ? r.emoji + ' ' : '') + r.title, color: r.color || C.amber, start: s, end: s !== null ? s + r.durationMin : null, allDay: false, sub: 'Reminder', block: !!r.asBlock })
     }
     for (const h of habits) if (h.days.includes(dow)) {
       const s = parseTimeLabel(h.timeLabel)
@@ -177,7 +177,7 @@ export default function CalPage() {
   const [toast, setToast] = useState<{ msg: string; undo?: { id: string; start_time: string | null; duration_min: number | null }[] } | null>(null)
   useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(null), 12000); return () => clearTimeout(id) }, [toast])
   async function organise() {
-    const fixed: [number, number][] = timed.filter(i => i.kind === 'gcal' || i.kind === 'layer' || i.kind === 'habit').map(i => [i.start as number, i.end ?? (i.start as number) + 30])
+    const fixed: [number, number][] = timed.filter(i => i.kind === 'gcal' || i.kind === 'layer' || i.kind === 'habit' || (i.kind === 'reminder' && i.block)).map(i => [i.start as number, i.end ?? (i.start as number) + 30])
     const { plan, unplaced, moved, shrunk } = planOrganise({ date, todayStr, now: new Date(), tasks, fixed })
     if (moved === 0) { setToast({ msg: date === todayStr ? 'Everything left today already fits.' : 'Everything on this day already fits.' }); return }
     if (plan.length === 0) { setToast({ msg: 'No free time left (until 22:00).' }); return }

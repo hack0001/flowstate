@@ -114,7 +114,7 @@ function CalendarPageInner() {
   const [reminders, setReminders] = useState<Reminder[]>([])
   const [showReminderModal, setShowReminderModal] = useState(false)
   const [editingReminder, setEditingReminder] = useState<Reminder | null>(null)
-  const [reminderDraft, setReminderDraft] = useState<{ title:string; emoji:string; color:string; startDate:string; recurrence:ReminderRecurrence; timeLabel:string; durationMin:number; alertMin:number|null }>({ title:'', emoji:'', color:C.green, startDate:todayStr, recurrence:{ type:'daily' }, timeLabel:'', durationMin:30, alertMin:null })
+  const [reminderDraft, setReminderDraft] = useState<{ title:string; emoji:string; color:string; startDate:string; recurrence:ReminderRecurrence; timeLabel:string; durationMin:number; alertMin:number|null; asBlock:boolean }>({ title:'', emoji:'', color:C.green, startDate:todayStr, recurrence:{ type:'daily' }, timeLabel:'', durationMin:30, alertMin:null, asBlock:false })
 
   // Hover tooltip — schedule items (task cards, reminder chips, habit chips)
   // truncate their title in the compact day column, so hovering shows the
@@ -464,6 +464,7 @@ function CalendarPageInner() {
       fixed.push([g.startMin, g.endMin ?? g.startMin + 30])
     }
     for (const h of habits) if (h.days.includes(dow)) { const m = parseTimeLabel(h.timeLabel); if (m !== null) fixed.push([m, m + (h.durationMin ?? 30)]) }
+    for (const r of reminders) if (r.asBlock && reminderOccursOn(r, date)) { const m = parseTimeLabel(r.timeLabel); if (m !== null) fixed.push([m, m + (r.durationMin ?? 30)]) }
     const { plan, unplaced, moved, shrunk } = planOrganise({ date, todayStr, now: new Date(), tasks: weekTasks[date] ?? [], fixed })
     if (moved === 0) { setOrgToast({ msg: date === todayStr ? 'Everything left today already fits.' : 'Everything on this day already fits.' }); return }
     if (plan.length === 0) { setOrgToast({ msg: 'No free time left (until 22:00).' }); return }
@@ -503,7 +504,7 @@ function CalendarPageInner() {
     } catch {}
     supabase.from('reminders').select('*').order('start_date').then(({ data }) => {
       if (!data || data.length === 0) return
-      const r = data.map(row => ({ id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date as string, recurrence: row.recurrence as ReminderRecurrence, timeLabel: row.time_label as string, durationMin: (row.duration_min as number | null) ?? 30, alertMin: (row.alert_min as number | null) ?? null }))
+      const r = data.map(row => ({ id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date as string, recurrence: row.recurrence as ReminderRecurrence, timeLabel: row.time_label as string, durationMin: (row.duration_min as number | null) ?? 30, alertMin: (row.alert_min as number | null) ?? null, asBlock: !!row.show_block }))
       setReminders(r)
       try { localStorage.setItem('flowstate_reminders', JSON.stringify(r)) } catch {}
     })
@@ -990,8 +991,8 @@ function CalendarPageInner() {
   function openReminderForm(r: Reminder | null) {
     setEditingReminder(r)
     setReminderDraft(r
-      ? { title:r.title, emoji:r.emoji, color:r.color, startDate:r.startDate, recurrence:{ ...r.recurrence } as ReminderRecurrence, timeLabel:r.timeLabel, durationMin:r.durationMin ?? 30, alertMin:r.alertMin ?? null }
-      : { title:'', emoji:'', color:C.green, startDate:todayStr, recurrence:{ type:'daily' }, timeLabel:'', durationMin:30, alertMin:30 }
+      ? { title:r.title, emoji:r.emoji, color:r.color, startDate:r.startDate, recurrence:{ ...r.recurrence } as ReminderRecurrence, timeLabel:r.timeLabel, durationMin:r.durationMin ?? 30, alertMin:r.alertMin ?? null, asBlock:!!r.asBlock }
+      : { title:'', emoji:'', color:C.green, startDate:todayStr, recurrence:{ type:'daily' }, timeLabel:'', durationMin:30, alertMin:30, asBlock:false }
     )
     setShowReminderModal(true)
   }
@@ -1003,7 +1004,7 @@ function CalendarPageInner() {
       title: reminderDraft.title.trim(), emoji: reminderDraft.emoji,
       color: reminderDraft.color, startDate: reminderDraft.startDate,
       recurrence: reminderDraft.recurrence, timeLabel: reminderDraft.timeLabel,
-      durationMin: reminderDraft.durationMin, alertMin: reminderDraft.alertMin,
+      durationMin: reminderDraft.durationMin, alertMin: reminderDraft.alertMin, asBlock: reminderDraft.asBlock,
     }
     setReminders(prev => {
       const next = editingReminder ? prev.map(x => x.id === r.id ? r : x) : [...prev, r]
@@ -1011,8 +1012,16 @@ function CalendarPageInner() {
       return next
     })
     supabase.from('reminders')
-      .upsert({ id: r.id, title: r.title, emoji: r.emoji, color: r.color, start_date: r.startDate, recurrence: r.recurrence, time_label: r.timeLabel, duration_min: r.durationMin, alert_min: r.alertMin ?? null }, { onConflict: 'id' })
-      .then(({ error }) => { if (error) console.error('[reminders] upsert failed:', error.message, error); else pushReminder(r.id) })
+      .upsert({ id: r.id, title: r.title, emoji: r.emoji, color: r.color, start_date: r.startDate, recurrence: r.recurrence, time_label: r.timeLabel, duration_min: r.durationMin, alert_min: r.alertMin ?? null, show_block: !!r.asBlock }, { onConflict: 'id' })
+      .then(async ({ error }) => {
+        if (error && /show_block/.test(error.message)) {
+          // Migration 067 not run yet: save everything else, and say why the block option didn't stick.
+          setGcalErr('Saved, but "take up its time" needs migration 067_reminder_block.sql in Supabase.')
+          const { error: e2 } = await supabase.from('reminders').upsert({ id: r.id, title: r.title, emoji: r.emoji, color: r.color, start_date: r.startDate, recurrence: r.recurrence, time_label: r.timeLabel, duration_min: r.durationMin, alert_min: r.alertMin ?? null }, { onConflict: 'id' })
+          if (!e2) pushReminder(r.id)
+        } else if (error) console.error('[reminders] upsert failed:', error.message, error)
+        else pushReminder(r.id)
+      })
     setShowReminderModal(false)
     setEditingReminder(null)
   }

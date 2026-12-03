@@ -15,7 +15,7 @@ import { TimelineDay } from '@/components/calendar/TimelineDay'
 import { QuickAdd } from '@/components/calendar/QuickAdd'
 
 /* props below are the parent page's state/handlers this modal reads */
-export function ReminderModal({ showReminderModal, setShowReminderModal, setEditingReminder, reminderDraft, editingReminder, setReminderDraft, saveReminder, deleteReminder }: { showReminderModal: boolean; setShowReminderModal: Dispatch<SetStateAction<boolean>>; setEditingReminder: Dispatch<SetStateAction<Reminder | null>>; reminderDraft: { title: string; emoji: string; color: string; startDate: string; recurrence: ReminderRecurrence; timeLabel: string; durationMin: number; alertMin: number | null; }; editingReminder: Reminder | null; setReminderDraft: Dispatch<SetStateAction<{ title: string; emoji: string; color: string; startDate: string; recurrence: ReminderRecurrence; timeLabel: string; durationMin: number; alertMin: number | null; }>>; saveReminder: () => void; deleteReminder: (id: string) => void }) {
+export function ReminderModal({ showReminderModal, setShowReminderModal, setEditingReminder, reminderDraft, editingReminder, setReminderDraft, saveReminder, deleteReminder }: { showReminderModal: boolean; setShowReminderModal: Dispatch<SetStateAction<boolean>>; setEditingReminder: Dispatch<SetStateAction<Reminder | null>>; reminderDraft: { title: string; emoji: string; color: string; startDate: string; recurrence: ReminderRecurrence; timeLabel: string; durationMin: number; alertMin: number | null; asBlock: boolean; }; editingReminder: Reminder | null; setReminderDraft: Dispatch<SetStateAction<{ title: string; emoji: string; color: string; startDate: string; recurrence: ReminderRecurrence; timeLabel: string; durationMin: number; alertMin: number | null; asBlock: boolean; }>>; saveReminder: () => void; deleteReminder: (id: string) => void }) {
   if (!(showReminderModal)) return null
   return (
     
@@ -106,6 +106,10 @@ export function ReminderModal({ showReminderModal, setShowReminderModal, setEdit
                   </div>
                 )}
               </div>
+              <label style={{ display:'flex', alignItems:'center', gap:'0.5rem', fontSize:'0.78rem', color:C.sec, cursor:'pointer' }} title="Only applies to reminders with a start time">
+                <input type="checkbox" checked={reminderDraft.asBlock} onChange={e => setReminderDraft(d => ({ ...d, asBlock: e.target.checked }))} />
+                Take up its time in the calendar (show as a block, not a chip at the top)
+              </label>
               <AlertSelect value={reminderDraft.alertMin} onChange={v => setReminderDraft(d => ({ ...d, alertMin: v }))} nullLabel="No alert (not sent to Google)" />
               {/* Start date */}
               <div>
