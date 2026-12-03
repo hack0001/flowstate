@@ -128,7 +128,7 @@ function CalendarPageInner() {
   }
   function hideTip() { setHoverTip(null) }
   function handleTaskHover(e: React.MouseEvent, task: Task) {
-    const color = task.task_type === 'Flow' ? C.cyan : task.task_type === 'Personal' ? C.purple : task.task_type === 'Admin' ? C.muted : C.amber
+    const color = task.task_type === 'Flow' ? C.cyan : task.task_type === 'Personal' ? C.purple : task.task_type === 'Admin' ? C.teal : C.amber
     const lines: string[] = []
     if (task.is_frog) lines.push('Frog -- top priority today')
     if (task.task_type) lines.push('Type: ' + task.task_type)
@@ -464,14 +464,14 @@ function CalendarPageInner() {
       fixed.push([g.startMin, g.endMin ?? g.startMin + 30])
     }
     for (const h of habits) if (h.days.includes(dow)) { const m = parseTimeLabel(h.timeLabel); if (m !== null) fixed.push([m, m + (h.durationMin ?? 30)]) }
-    const { plan, unplaced, moved } = planOrganise({ date, todayStr, now: new Date(), tasks: weekTasks[date] ?? [], fixed })
-    if (moved === 0) { setOrgToast({ msg: date === todayStr ? 'Nothing left to organise today.' : 'Every task on this day already has a time.' }); return }
+    const { plan, unplaced, moved, shrunk } = planOrganise({ date, todayStr, now: new Date(), tasks: weekTasks[date] ?? [], fixed })
+    if (moved === 0) { setOrgToast({ msg: date === todayStr ? 'Everything left today already fits.' : 'Everything on this day already fits.' }); return }
     if (plan.length === 0) { setOrgToast({ msg: 'No free time left (until 22:00).' }); return }
     const undo = plan.map(p => ({ id: p.task.id, date, start_time: p.task.start_time, duration_min: p.task.duration_min }))
     setWeekTasks(prev => ({ ...prev, [date]: (prev[date] ?? []).map(t => { const p = plan.find(x => x.task.id === t.id); return p ? { ...t, start_time: minutesToHHMM(p.start), duration_min: p.dur } : t }) }))
     await Promise.all(plan.map(p => supabase.from('master_tasks').update({ start_time: minutesToHHMM(p.start), duration_min: p.dur }).eq('id', p.task.id)))
     plan.forEach(p => syncTask(p.task.id))
-    setOrgToast({ msg: 'Organised ' + plan.length + ' task' + (plan.length === 1 ? '' : 's') + (unplaced ? ' (' + unplaced + ' did not fit)' : '') + '. Drag to refine.', undo })
+    setOrgToast({ msg: 'Organised ' + plan.length + ' task' + (plan.length === 1 ? '' : 's') + (shrunk ? ' (' + shrunk + ' shortened to fit)' : '') + (unplaced ? ' (' + unplaced + ' did not fit)' : '') + '. Drag to refine.', undo })
   }
   async function undoOrganise() {
     const u = orgToast?.undo; if (!u) return
@@ -1176,7 +1176,7 @@ function CalendarPageInner() {
 
           <div style={{ marginTop:'1.25rem', display:'flex', flexDirection:'column', gap:'0.4rem' }}>
             <p style={{ fontSize:'0.6rem', fontWeight:700, letterSpacing:'0.08em', textTransform:'uppercase', color:C.muted, margin:0 }}>Task Types</p>
-            {([['Flow',C.cyan],['Personal',C.purple],['Admin',C.muted],['Quick Task',C.amber]] as [string,string][]).map(([label,color]) => (
+            {([['Flow',C.cyan],['Personal',C.purple],['Admin',C.teal],['Quick Task',C.amber]] as [string,string][]).map(([label,color]) => (
               <div key={label} style={{ display:'flex', alignItems:'center', gap:'0.4rem' }}>
                 <div style={{ width:'8px', height:'8px', borderRadius:'2px', background:color, flexShrink:0 }} />
                 <span style={{ fontSize:'0.7rem', color:C.sec }}>{label}</span>

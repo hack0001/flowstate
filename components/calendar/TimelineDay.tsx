@@ -65,7 +65,7 @@ export function TimelineDay({
   const taskBlocks: TLBlock[] = tasks.map(t => {
     const explicit = t.start_time ? hhmmToMinutes(t.start_time) : null
     const start = explicit ?? autoPlaced.get(t.id) ?? TL_ANCHOR_MIDDAY
-    return { id:'t-'+t.id, kind:'task', title:t.title, color: t.task_type==='Flow'?C.cyan:t.task_type==='Personal'?C.purple:t.task_type==='Admin'?C.muted:C.amber, start, duration: t.duration_min ?? TL_DEFAULT_DURATION, timed: !!explicit, task:t }
+    return { id:'t-'+t.id, kind:'task', title:t.title, color: t.task_type==='Flow'?C.cyan:t.task_type==='Personal'?C.purple:t.task_type==='Admin'?C.teal:C.amber, start, duration: t.duration_min ?? TL_DEFAULT_DURATION, timed: !!explicit, task:t }
   })
   const timedReminders = reminders.map(r => ({ r, min: parseTimeLabel(r.timeLabel) })).filter(x => x.min !== null) as { r: Reminder; min: number }[]
   const anytimeReminders = reminders.filter(r => parseTimeLabel(r.timeLabel) === null)

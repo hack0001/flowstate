@@ -21,7 +21,7 @@ export function TaskCard({
 }) {
   const [busy, setBusy] = useState(false)
   const [rescheduling, setRescheduling] = useState(false)
-  const typeColor = task.task_type === 'Flow' ? C.cyan : task.task_type === 'Personal' ? C.purple : task.task_type === 'Admin' ? C.muted : C.amber
+  const typeColor = task.task_type === 'Flow' ? C.cyan : task.task_type === 'Personal' ? C.purple : task.task_type === 'Admin' ? C.teal : C.amber
   return (
     <div
       draggable
