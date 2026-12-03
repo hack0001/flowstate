@@ -429,6 +429,82 @@ function CalendarPageInner() {
       .catch(() => {})
   }
 
+  // ---- Ticks on reminders / routines / calendar events (tasks use their Done status). Shared with the phone calendar via
+  // calendar_ticks (migration 066); a local copy keeps working if the table isn't there yet. ----
+  const [ticks, setTicks] = useState<string[]>([])
+  useEffect(() => { try { setTicks(JSON.parse(localStorage.getItem('flowstate_cal_ticked') || '[]')) } catch { /* ignore */ } }, [])
+  const tickRange = weekDates[0] + '|' + weekDates[weekDates.length - 1]
+  useEffect(() => {
+    const [a, b] = tickRange.split('|')
+    supabase.from('calendar_ticks').select('tick_date,item_key').gte('tick_date', a).lte('tick_date', b).then(({ data, error }) => {
+      if (error || !data) return
+      setTicks(prev => [...prev.filter(x => { const d = x.split('|')[0]; return d < a || d > b }), ...data.map(r => (r.tick_date as string) + '|' + (r.item_key as string))])
+    })
+  }, [tickRange])
+  function toggleTick(date: string, key: string) {
+    setTicks(prev => {
+      const id = date + '|' + key, was = prev.includes(id)
+      if (was) supabase.from('calendar_ticks').delete().eq('tick_date', date).eq('item_key', key).then(() => { /* table may be missing: local copy still works */ })
+      else supabase.from('calendar_ticks').upsert({ tick_date: date, item_key: key }, { onConflict: 'tick_date,item_key' }).then(() => { /* same */ })
+      const next = was ? prev.filter(x => x !== id) : [...prev, id].slice(-600)
+      try { localStorage.setItem('flowstate_cal_ticked', JSON.stringify(next)) } catch { /* ignore */ }
+      return next
+    })
+  }
+
+  // ---- "Organise" a day: every unscheduled task on that day gets a clear time block (stays on the same day) ----
+  const [orgToast, setOrgToast] = useState<{ msg: string; undo?: { id: string; date: string; start_time: string | null; duration_min: number | null }[] } | null>(null)
+  async function organiseDay(date: string) {
+    const dayTasks = (weekTasks[date] ?? []).filter(t => t.status !== 'Done')
+    const todo = dayTasks.filter(t => !t.start_time)
+    if (todo.length === 0) { setOrgToast({ msg: 'Every task on this day already has a time.' }); return }
+    const now = new Date()
+    const nowM = date === todayStr ? Math.ceil((now.getHours() * 60 + now.getMinutes() + 5) / 15) * 15 : 0
+    const WIN_START = Math.max(8 * 60, nowM), WIN_END = 22 * 60
+    const dow = new Date(date + 'T12:00:00').getDay()
+    const busy: [number, number][] = []
+    for (const t of dayTasks) if (t.start_time) { const s = hhmmToMinutes(t.start_time.slice(0, 5)); if (s !== null) busy.push([s, s + (t.duration_min ?? TL_DEFAULT_DURATION)]) }
+    for (const g of [...(gcalByDate[date] ?? []), ...(layerByDate[date] ?? [])]) {
+      if (g.allDay || g.startMin === null || (g.startMin <= 30 && (g.endMin ?? 0) >= 23 * 60)) continue
+      if (ticks.includes(date + '|' + ((g.layer ? 'l' : 'g') + g.id))) continue
+      busy.push([g.startMin, g.endMin ?? g.startMin + 30])
+    }
+    for (const h of habits) if (h.days.includes(dow)) { const m = parseTimeLabel(h.timeLabel); if (m !== null) busy.push([m, m + (h.durationMin ?? 30)]) }
+    const rank = (t: Task) => (t.is_frog ? 0 : t.task_type === 'Flow' ? 1 : t.task_type === 'Quick Task' ? 2 : t.task_type === 'Admin' ? 3 : t.task_type === 'Personal' ? 4 : 5)
+    const prefer = (t: Task) => (t.task_type === 'Flow' || t.is_frog ? 9 * 60 : t.task_type === 'Personal' || t.task_type === 'Admin' ? 17 * 60 : 12 * 60)
+    const findSlot = (from: number, dur: number): number | null => {
+      let cur = Math.ceil(Math.max(from, WIN_START) / 15) * 15
+      for (const [s, e] of [...busy].sort((a, b) => a[0] - b[0])) {
+        if (e <= cur) continue
+        if (cur + dur <= s) break
+        cur = Math.ceil((e + 5) / 15) * 15
+      }
+      return cur + dur <= WIN_END ? cur : null
+    }
+    const plan: { t: Task; start: number; dur: number }[] = []
+    let unplaced = 0
+    for (const t of [...todo].sort((a, b) => rank(a) - rank(b))) {
+      const dur = t.duration_min ?? (t.task_type === 'Flow' ? 60 : TL_DEFAULT_DURATION)
+      const start = findSlot(prefer(t), dur) ?? findSlot(0, dur)
+      if (start === null) { unplaced++; continue }
+      busy.push([start, start + dur]); plan.push({ t, start, dur })
+    }
+    if (plan.length === 0) { setOrgToast({ msg: 'No free time left that day (08:00-22:00).' }); return }
+    const undo = plan.map(p => ({ id: p.t.id, date, start_time: p.t.start_time, duration_min: p.t.duration_min }))
+    setWeekTasks(prev => ({ ...prev, [date]: (prev[date] ?? []).map(t => { const p = plan.find(x => x.t.id === t.id); return p ? { ...t, start_time: minutesToHHMM(p.start), duration_min: p.dur } : t }) }))
+    await Promise.all(plan.map(p => supabase.from('master_tasks').update({ start_time: minutesToHHMM(p.start), duration_min: p.dur }).eq('id', p.t.id)))
+    plan.forEach(p => syncTask(p.t.id))
+    setOrgToast({ msg: 'Organised ' + plan.length + ' task' + (plan.length === 1 ? '' : 's') + (unplaced ? ' (' + unplaced + ' did not fit)' : '') + '. Drag to refine.', undo })
+  }
+  async function undoOrganise() {
+    const u = orgToast?.undo; if (!u) return
+    setOrgToast(null)
+    setWeekTasks(prev => { const next = { ...prev }; for (const x of u) next[x.date] = (next[x.date] ?? []).map(t => t.id === x.id ? { ...t, start_time: x.start_time, duration_min: x.duration_min } : t); return next })
+    await Promise.all(u.map(x => supabase.from('master_tasks').update({ start_time: x.start_time, duration_min: x.duration_min }).eq('id', x.id)))
+    u.forEach(x => syncTask(x.id, 'remove'))
+  }
+  useEffect(() => { if (!orgToast) return; const id = setTimeout(() => setOrgToast(null), 12000); return () => clearTimeout(id) }, [orgToast])
+
   useEffect(() => {
     // Show local cache instantly, then fetch Supabase (authoritative)
     try {
@@ -1324,7 +1400,7 @@ function CalendarPageInner() {
                   onDragOver={e => handleDragOver(e, date)}
                   onDragLeave={() => setDragOverDate(null)}
                   onDrop={e => handleDrop(e, date)}
-                  style={{ flex:'1 1 140px', minWidth:'140px', maxWidth:'220px', display:'flex', flexDirection:'column', borderRadius:'0.75rem', border:'1px solid '+(isDragOver?C.cyan:isToday?'rgba(0,212,255,0.25)':C.border), padding:'0.625rem', background:isDragOver?'rgba(0,212,255,0.04)':isWeekend?'rgba(255,255,255,0.01)':'transparent', opacity:isPast && !isDragOver?0.6:1, transition:'border-color 0.15s, background 0.15s, opacity 0.15s' }}>
+                  style={{ flex:'1 1 140px', minWidth:'140px', display:'flex', flexDirection:'column', borderRadius:'0.75rem', border:'1px solid '+(isDragOver?C.cyan:isToday?'rgba(0,212,255,0.25)':C.border), padding:'0.625rem', background:isDragOver?'rgba(0,212,255,0.04)':isWeekend?'rgba(255,255,255,0.01)':'transparent', opacity:isPast && !isDragOver?0.6:1, transition:'border-color 0.15s, background 0.15s, opacity 0.15s' }}>
                   <div
                     style={{ position:'sticky', top:'-0.625rem', zIndex:5, background:C.bg, margin:'-0.625rem -0.625rem 0.5rem', padding:'0.625rem 0.625rem 0.5rem', textAlign:'center', borderBottom:'1px solid '+C.border, borderRadius:'0.75rem 0.75rem 0 0', transition:'border-color 0.2s' }}>
                     <p style={{ fontSize:'0.6rem', fontWeight:700, letterSpacing:'0.1em', textTransform:'uppercase', margin:'0 0 0.1rem', color:isToday?C.cyan:isWeekend?C.muted:C.sec }}>{dayName}</p>
@@ -1443,6 +1519,10 @@ function CalendarPageInner() {
                   onHoverGeneric={showTip}
                   onHoverEnd={hideTip}
                   onCreateAt={openCreateAt}
+                  tickedKeys={ticks.filter(x => x.startsWith(date + '|')).map(x => x.slice(11))}
+                  onTick={key => toggleTick(date, key)}
+                  onTickTask={t => handleComplete(t.id, date)}
+                  onOrganise={organiseDay}
                 />
               )
             })}
@@ -1508,6 +1588,13 @@ function CalendarPageInner() {
           </aside>
         )
       })()}
+      {orgToast && (
+        <div style={{ position:'fixed', left:'50%', bottom:'1.2rem', transform:'translateX(-50%)', zIndex:80, display:'flex', alignItems:'center', gap:'0.8rem', padding:'0.6rem 0.9rem', background:C.card, border:'1px solid '+C.border, borderRadius:'0.7rem', boxShadow:'0 6px 24px #000a', fontSize:'0.82rem', color:C.text }}>
+          <span>{orgToast.msg}</span>
+          {orgToast.undo && <button onClick={undoOrganise} style={{ background:'transparent', border:'1px solid '+C.border, borderRadius:'0.4rem', color:C.cyan, fontWeight:700, cursor:'pointer', fontFamily:'inherit', padding:'0.2rem 0.6rem' }}>Undo</button>}
+          <button onClick={() => setOrgToast(null)} style={{ background:'transparent', border:'none', color:C.muted, cursor:'pointer', fontSize:'1rem' }}>✕</button>
+        </div>
+      )}
       {diag && (
         <Modal onClose={() => setDiag(null)} maxWidth="34rem">
           <h2 style={{ margin:'0 0 0.8rem', fontSize:'1rem', fontWeight:800, color:C.text }}>Google connection check</h2>

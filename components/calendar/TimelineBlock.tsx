@@ -14,8 +14,10 @@ import { TimelineDay } from '@/components/calendar/TimelineDay'
 // TL_SNAP_MIN and commit via onCommit on mouse-up; while dragging the block
 // shows a live preview computed from the in-progress delta.
 export function TimelineBlock({
-  block, date, pxPerMin, onCommit, onMoveDay, onOpen, onHover, onHoverEnd,
+  block, date, pxPerMin, onCommit, onMoveDay, onOpen, onHover, onHoverEnd, onTick, ticked,
 }: {
+  onTick?: () => void       // tick circle (top-right): tasks -> Done, others -> hidden for the day
+  ticked?: boolean
   block: TLBlock & { lane: number; lanes: number }
   date: string
   pxPerMin: number
@@ -128,7 +130,11 @@ export function TimelineBlock({
         boxSizing:'border-box',
       }}
     >
-      <p style={{ margin:0, fontSize:'0.6rem', fontWeight:700, color:block.color, lineHeight:1.25, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{block.title}</p>
+      {onTick && (
+        <span role="button" title="Tick off" onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onTick() }}
+          style={{ position:'absolute', top:'2px', right:'3px', width:'12px', height:'12px', borderRadius:'50%', border:'1.5px solid '+block.color+'cc', background:ticked?block.color+'66':'rgba(10,10,15,0.35)', cursor:'pointer', zIndex:3 }} />
+      )}
+      <p style={{ margin:0, paddingRight:onTick?'14px':0, fontSize:'0.6rem', fontWeight:700, color:block.color, lineHeight:1.25, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap', textDecoration:ticked?'line-through':'none', opacity:ticked?0.55:1 }}>{block.title}</p>
       {height > 28 && <p style={{ margin:0, fontSize:'0.53rem', color:C.muted, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{fmtHour12(liveStart)} – {fmtHour12(liveStart + liveDuration)}</p>}
       {draggable && (
         <>
