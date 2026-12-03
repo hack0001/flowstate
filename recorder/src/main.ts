@@ -20,6 +20,7 @@ import { RacingRecorder, type Counters } from './racing'
 import { runArchive } from './archive'
 import { SportsRecorder } from './sports'
 import { FadeBot } from './fadeBot'
+import { NoiseBot } from './noiseBot'
 import { errText, log } from './log'
 import { installGuard, guardMessage } from './guard'
 import { runOnce } from '../../lib/betfair/run'
@@ -38,14 +39,22 @@ const sports = new SportsRecorder(bf, store, count)
 // Fade-drift paper bot (the scout's best racing system), on the live racing prices.
 // Needs migration 059 (the bf_paper_fade table); until then it stays off.
 const fade = new FadeBot(store)
-let fadeOn = false
+// Noise-band paper bot (the engineer's view of volatility). Needs migration 070 (the bf_paper_noise table).
+const noise = new NoiseBot(store)
+let fadeOn = false, noiseOn = false
 every('paper bot check', 10 * 60_000, async () => {
-  const { error } = await db.from('bf_paper_fade').select('market_id', { head: true, count: 'exact' }).abortSignal(AbortSignal.timeout(10_000))
-  const ok = !error
-  if (ok !== fadeOn) log.info(ok ? 'Fade-drift paper bot on' : 'Fade-drift paper bot off: run supabase/migrations/059_betfair_paper_fade.sql in Supabase')
-  fadeOn = ok
-  racing.hooks = ok ? { prices: (...a) => fade.onPrices(...a), off: (id, now) => fade.onOff(id, now) } : null
-  if (ok) fade.tidy(Date.now())
+  const has = async (table: string) => !(await db.from(table).select('market_id', { head: true, count: 'exact' }).abortSignal(AbortSignal.timeout(10_000))).error
+  const f = await has('bf_paper_fade'), n = await has('bf_paper_noise')
+  if (f !== fadeOn) log.info(f ? 'Fade-drift paper bot on' : 'Fade-drift paper bot off: run supabase/migrations/059_betfair_paper_fade.sql in Supabase')
+  if (n !== noiseOn) log.info(n ? 'Noise-band paper bot on' : 'Noise-band paper bot off: run supabase/migrations/070_betfair_paper_noise.sql in Supabase')
+  fadeOn = f; noiseOn = n
+  racing.hooks = f || n ? {
+    prices: (...a) => { if (fadeOn) fade.onPrices(...a); if (noiseOn) try { noise.onPrices(...a) } catch (e) { log.warn('Noise bot:', errText(e)) } },
+    off: (id, now) => { if (fadeOn) fade.onOff(id, now); if (noiseOn) noise.onOff(id, now) },
+  } : null
+  if (f) fade.tidy(Date.now())
+  if (n) noise.tidy(Date.now())
+  if (racing.staleSkipped) { log.info(`Prices: skipped ${racing.staleSkipped} out-of-order responses from the delayed feed in the last 10 minutes`); racing.staleSkipped = 0 }
 }, 5_000)
 const startedAt = new Date().toISOString()
 let stopping = false

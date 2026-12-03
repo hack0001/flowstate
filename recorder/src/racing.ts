@@ -27,7 +27,7 @@ type RawCat = {
   runners?: { selectionId: number; runnerName: string; sortPriority?: number; metadata?: Meta }[]
 }
 type RawBook = {
-  marketId: string; status: string; inplay: boolean; totalMatched?: number
+  marketId: string; status: string; inplay: boolean; totalMatched?: number; lastMatchTime?: string
   runners: { selectionId: number; status: string; lastPriceTraded?: number; sp?: { actualSP?: number | string }
     ex?: { availableToBack?: { price: number; size: number }[]; availableToLay?: { price: number; size: number }[]; tradedVolume?: { price: number; size: number }[] } }[]
 }
@@ -74,6 +74,8 @@ export type PriceHooks = {
 export class RacingRecorder {
   races = new Map<string, Race>()
   tradedOk = true                          // false once Betfair refuses traded money (EX_TRADED) on this key
+  lastMatch = new Map<string, number>()    // latest 'last matched' time Betfair has sent for each race
+  staleSkipped = 0                         // responses older than one already seen (out of order on the delayed feed)
   tradedEmpty = 0                          // polls in a row where well-traded races came back with no traded money
   hooks: PriceHooks | null = null              // e.g. the fade-drift paper bot
   private settled = new Set<string>()    // races already finished with: never pick them up again
@@ -214,6 +216,14 @@ export class RacingRecorder {
             continue
           }
           if (b.status !== 'OPEN') continue                // e.g. suspended for a non-runner: keep watching
+          // A response older than one already recorded (its last match earlier than one we've seen) would make the
+          // prices flick back and forth; skip it, and count how often it happens.
+          const lm = b.lastMatchTime ? Date.parse(b.lastMatchTime) : NaN
+          if (Number.isFinite(lm)) {
+            const prev = this.lastMatch.get(b.marketId) ?? 0
+            if (lm < prev) { this.staleSkipped++; continue }
+            this.lastMatch.set(b.marketId, lm)
+          }
           const snap = toSnap(b, at)
           snap.matched = r.matched
           if (r.type === 'WIN') try { this.hooks?.prices(r.id, r.name, r.start, now, snap.runners) } catch (e) { log.warn('Paper bot:', errText(e)) }
@@ -258,6 +268,7 @@ export class RacingRecorder {
             bsp: Object.keys(bsp).length ? bsp : null, result_at: new Date(now).toISOString(), updated_at: new Date(now).toISOString(),
           } })
           this.races.delete(b.marketId)
+          this.lastMatch.delete(b.marketId)
           this.settled.add(b.marketId)
         }
       } catch (e) {

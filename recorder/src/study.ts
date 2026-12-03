@@ -1997,10 +1997,13 @@ function noiseLines(NS: NoiseSeries[]): string[] {
   const vm = V(NS, mid), vl = V(NS, ltpT)
   let revM = 0, nzM = 0, revL = 0, nzL = 0
   for (const s of NS) for (let i = 1; i < 120; i++) for (const [f, k] of [[mid, 'm'], [ltpT, 'l']] as const) { const d1 = f(s, i) - f(s, i - 1), d2 = f(s, i + 1) - f(s, i); if (Number.isNaN(d1) || Number.isNaN(d2) || !d1) continue; if (k === 'm') { nzM++; if (d2 && Math.sign(d2) !== Math.sign(d1)) revM++ } else { nzL++; if (d2 && Math.sign(d2) !== Math.sign(d1)) revL++ } }
+  // flicker: a 5-second move that goes back to exactly the same price at the next snapshot (A → B → A)
+  let aba = 0, abN = 0
+  for (const s of NS) for (let i = 1; i < 120; i++) { const a = mid(s, i - 1), b = mid(s, i), c = mid(s, i + 1); if (Number.isNaN(a) || Number.isNaN(b) || Number.isNaN(c) || a === b) continue; abN++; if (c === a) aba++ }
   L.push('**1. Frequency analysis: how much movement at each timescale.** For a price that just wanders (a random walk), the typical squared move grows in step with time: twice the time, twice the squared move. The ratio below compares each timescale with 5 seconds scaled up. **Under 1** means the fast moves partly cancel out: noise that comes back, which offering can harvest. **Over 1** means moves build on each other: trends, which run resting orders over. **About 1**: just wandering.', '',
     table(['Over', 'Squared move, midpoint (ticks²)', 'Ratio to 5 seconds scaled up: midpoint', 'Squared move, last traded', 'Ratio: last traded'],
       lags.map((k, i) => [lagName(k), vm[i].toFixed(2), (vm[i] / (k * vm[0])).toFixed(2), vl[i].toFixed(2), (vl[i] / (k * vl[0])).toFixed(2)])), '',
-    `5-second moves reversed by the next 5 seconds: midpoint ${pc(revM, nzM)} of ${nzM.toLocaleString('en-GB')} moves, last traded ${pc(revL, nzL)}. Well over a third reversing straight away is the sign of noise (on the last traded price, much of it is trades landing on the back side, then the lay side).`, '')
+    `5-second moves reversed by the next 5 seconds: midpoint ${pc(revM, nzM)} of ${nzM.toLocaleString('en-GB')} moves, last traded ${pc(revL, nzL)}. Well over a third reversing straight away is the sign of noise (on the last traded price, much of it is trades landing on the back side, then the lay side). **Flicker check:** ${pc(aba, abN)} of midpoint moves went back to exactly the same price 5 seconds later (A → B → A). A very high share can mean the data is flickering (for example, delayed responses arriving out of order, or tiny amounts appearing and vanishing at the top of the book) rather than prices really moving; the stricter trade test below guards against that.`, '')
 
   // 2. RMS: how big the noise and the signal are, by price band (the local-level fit)
   const bands = ['under 3', '3 to 6', '6 to 15', '15+']
@@ -2075,6 +2078,45 @@ function noiseLines(NS: NoiseSeries[]): string[] {
   }
   L.push('**4. Peak-to-peak: trading the noise band.** Every 30 seconds, rest an offer to back at the top of the noise band (the filtered price plus 1, 1.5 or 2 times the noise RMS, never inside the spread) and an offer to lay at the bottom. Whichever fills first, cancel the other and offer the exit at the filtered price; take the price on offer if it hasn\'t filled by the end of the wait, or at the off. Fills judged two ways: through (the price moved past your order: cautious) and estimate (as in the other offering tests; only possible when your order sits at the best price on its side, where the queue is known). Returns per £1 after commission, per filled trade.', '',
     table(['Band and wait', 'Through: filled', 'Through: return', 'Estimate: filled', 'Estimate: return'], rows4), '')
+  // 4b. the same trade, stricter: a fill must last two snapshots in a row (10 seconds) with at least £10 on the other side,
+  // and the results split by spread, price band and earlier/later days, so one quirk can't carry it
+  {
+    type St = { ret: number; day: number; band: string; spread: number }
+    const strict: St[] = []
+    const days = NS.length
+    filt.forEach(({ s, k: kf }, idx) => {
+      const pr = params.get(s.band); if (!pr) return
+      const nsd = Math.sqrt(pr.r)
+      for (let i = 12; i + 6 <= 120; i += 6) {
+        if (Number.isNaN(kf[i]) || Number.isNaN(s.pb[i])) continue
+        const bI = tickIndex(s.pb[i]), lI = tickIndex(s.pl[i])
+        const upI = Math.max(lI, Math.round(kf[i] + 1.5 * nsd)), dnI = Math.min(bI, Math.round(kf[i] - 1.5 * nsd)), mI = Math.round(kf[i])
+        if (upI <= mI || dnI >= mI) continue
+        const up = priceAtIndex(upI), dn = priceAtIndex(dnI), mp = priceAtIndex(mI)
+        const okB = (j: number) => s.pb[j] >= up && s.sb[j] >= 10, okL = (j: number) => s.pl[j] <= dn && s.sl[j] >= 10
+        let side: 'back' | 'lay' | null = null, inAt = -1
+        for (let j = i + 2; j <= Math.min(120, i + 12); j++) {
+          if (okB(j - 1) && okB(j)) { side = 'back'; inAt = j; break }
+          if (okL(j - 1) && okL(j)) { side = 'lay'; inAt = j; break }
+        }
+        if (!side) continue
+        let ret: number | null = null
+        for (let j = inAt + 2; j <= 120; j++) {
+          if (Number.isNaN(s.pb[j]) || Number.isNaN(s.pb[j - 1])) continue
+          const exB = (q: number) => s.pl[q] <= mp && s.sl[q] >= 10, exL = (q: number) => s.pb[q] >= mp && s.sb[q] >= 10
+          if (side === 'back' ? exB(j - 1) && exB(j) : exL(j - 1) && exL(j)) { ret = side === 'back' ? backRet(up, mp) : layRet(dn, mp); break }
+          if (j >= inAt + 12 || j === 120) { ret = side === 'back' ? backRet(up, s.pl[j]) : layRet(dn, s.pb[j]); break }
+        }
+        if (ret !== null) strict.push({ ret, day: idx / days, band: s.band, spread: lI - bI })
+      }
+    })
+    const rr = (xs: number[]) => xs.length ? `${pct(avg(xs), 2)}${xs.length > 2 ? ` (p ${pfmt(pOf(tStat(xs)))})` : ''}` : '–'
+    const groups: [string, (x: St) => boolean][] = [['All', () => true], ['Spread 1 tick at the start', x => x.spread === 1], ['Spread 2+ ticks', x => x.spread >= 2],
+      ['Priced under 3', x => x.band === 'under 3'], ['Priced 3 to 6', x => x.band === '3 to 6'], ['Priced 6 to 15', x => x.band === '6 to 15'], ['Priced 15+', x => x.band === '15+'],
+      ['First half of the recordings', x => x.day < 0.5], ['Second half of the recordings', x => x.day >= 0.5]]
+    L.push('**4b. The same trade, stricter.** The 1.5 × noise band with a 1-minute wait again, but a fill only counts if the price stays through your order for two snapshots in a row (10 seconds) with at least £10 on the other side, for the entry and the exit alike. Flickering prices or a few pounds appearing for a moment can\'t fill it. Split by the spread when the orders went in, by price band, and by the first and second half of the recordings (in date order), so one quirk or one good week can\'t carry the result.', '',
+      table(['Trades', 'Filled trades', 'Return per filled trade'], groups.map(([nm, f]) => { const xs = strict.filter(f).map(x => x.ret); return [nm, xs.length.toLocaleString('en-GB'), rr(xs)] })), '')
+  }
   L.push('How to read it: noise worth trading shows up as ratios under 1 in test 1, noise bigger than the signal in test 2, prices coming back to the filter in test 3, and a positive return in test 4. If test 1 shows ratios at or above 1, there\'s nothing to harvest at these timescales on the free key\'s data.', '')
   return L
 }

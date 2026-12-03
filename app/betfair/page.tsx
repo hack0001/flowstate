@@ -7,6 +7,7 @@ import type { RecorderStatus } from '@/lib/betfair/recorderStatus'
 import { RULES } from '@/lib/betfair/engine'
 import ResearchTab from '@/components/betfair/ResearchTab'
 import StrategiesTab, { type StratData } from '@/components/betfair/StrategiesTab'
+import NoiseBotCard from '@/components/betfair/NoiseBotCard'
 import SetupTab from '@/components/betfair/SetupTab'
 import DataTab from '@/components/betfair/DataTab'
 import BacktestTab from '@/components/betfair/BacktestTab'
@@ -254,7 +255,7 @@ export default function BetfairPage() {
         {tab === 'insights' && <InsightsTab onOpenBacktest={openBacktest} />}
         {tab === 'backtest' && <BacktestTab />}
         {tab === 'setup' && <SetupTab liveReady={d?.liveReady ?? sd?.liveReady} server={sd?.server ?? d?.server} />}
-        {tab === 'strategies' && <StrategiesTab d={sd} err={sErr} busy={sBusy} act={sAct} onConcept={openConcept} />}
+        {tab === 'strategies' && <><NoiseBotCard /><StrategiesTab d={sd} err={sErr} busy={sBusy} act={sAct} onConcept={openConcept} /></>}
 
         {tab === 'desk' && <>
         {/* header */}
