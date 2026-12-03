@@ -47,18 +47,35 @@ export default function CalPage() {
   const [showLayers, setShowLayers] = useState(false)
   const [showDone, setShowDone] = useState(false)
   const [showOverdue, setShowOverdue] = useState(true)
+  // Ticks on non-task items (reminders, routines, calendar events) are remembered on this device, per day.
+  const [ticked, setTicked] = useState<string[]>([])
+  useEffect(() => { try { setTicked(JSON.parse(localStorage.getItem('flowstate_cal_ticked') || '[]')) } catch { /* ignore */ } }, [])
+  const toggleTick = (key: string) => setTicked(prev => {
+    const id = date + '|' + key
+    const was = prev.includes(id)
+    if (was) supabase.from('calendar_ticks').delete().eq('tick_date', date).eq('item_key', key).then(() => { /* table may not exist yet: local copy still works */ })
+    else supabase.from('calendar_ticks').upsert({ tick_date: date, item_key: key }, { onConflict: 'tick_date,item_key' }).then(() => { /* same */ })
+    const next = was ? prev.filter(x => x !== id) : [...prev, id].slice(-600)
+    try { localStorage.setItem('flowstate_cal_ticked', JSON.stringify(next)) } catch { /* ignore */ }
+    return next
+  })
 
   // ---- static-ish data: reminders, habits, layer list ----
-  useEffect(() => {
-    try { setLayerOff(JSON.parse(localStorage.getItem('flowstate_layers_off') || '[]')) } catch { /* ignore */ }
+  const loadRH = useCallback(() => {
     supabase.from('reminders').select('*').then(({ data }) => {
-      setReminders((data ?? []).map(row => ({ id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date as string, recurrence: row.recurrence as ReminderRecurrence, timeLabel: (row.time_label as string) ?? '', durationMin: (row.duration_min as number | null) ?? 30, alertMin: (row.alert_min as number | null) ?? null })))
+      if (!data) return
+      setReminders(data.map(row => ({ id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date as string, recurrence: row.recurrence as ReminderRecurrence, timeLabel: (row.time_label as string) ?? '', durationMin: (row.duration_min as number | null) ?? 30, alertMin: (row.alert_min as number | null) ?? null })))
     })
     supabase.from('habit_blocks').select('*').then(({ data }) => {
-      setHabits((data ?? []).map(r => ({ id: r.id, title: r.title, emoji: r.emoji, color: r.color, days: (r.days as number[]) ?? [], timeLabel: (r.time_label as string) ?? '', durationMin: (r.duration_min as number | null) ?? 30, alertMin: (r.alert_min as number | null) ?? null })))
+      if (!data) return
+      setHabits(data.map(r => ({ id: r.id, title: r.title, emoji: r.emoji, color: r.color, days: (r.days as number[]) ?? [], timeLabel: (r.time_label as string) ?? '', durationMin: (r.duration_min as number | null) ?? 30, alertMin: (r.alert_min as number | null) ?? null })))
     })
-    fetch('/api/calendar-layers?list=1').then(r => r.json()).then((d: { layers?: LayerInfo[] }) => setLayers(d.layers ?? [])).catch(() => { /* ignore */ })
   }, [])
+  useEffect(() => {
+    try { setLayerOff(JSON.parse(localStorage.getItem('flowstate_layers_off') || '[]')) } catch { /* ignore */ }
+    loadRH()
+    fetch('/api/calendar-layers?list=1').then(r => r.json()).then((d: { layers?: LayerInfo[] }) => setLayers(d.layers ?? [])).catch(() => { /* ignore */ })
+  }, [loadRH])
   const layersOn = useMemo(() => layers.filter(l => !layerOff.includes(l.id)).map(l => l.id).join(','), [layers, layerOff])
   function toggleLayer(id: string) {
     setLayerOff(prev => {
@@ -73,6 +90,8 @@ export default function CalPage() {
     setLoading(true); setErr(null)
     const { data } = await supabase.from('master_tasks').select('*').eq('due_date', date).neq('archived', true).order('is_frog', { ascending: false }).order('created_at')
     setTasks((data ?? []) as Task[])
+    const tk = await supabase.from('calendar_ticks').select('item_key').eq('tick_date', date)
+    if (!tk.error) setTicked(prev => [...prev.filter(x => !x.startsWith(date + '|')), ...(tk.data ?? []).map(r => date + '|' + (r.item_key as string))])
     if (date === todayStr) {
       const { data: od } = await supabase.from('master_tasks').select('*').lt('due_date', todayStr).neq('status', 'Done').neq('archived', true).order('due_date', { ascending: false }).limit(30)
       setOverdue((od ?? []) as Task[])
@@ -81,21 +100,30 @@ export default function CalPage() {
   }, [date, todayStr])
   useEffect(() => { load() }, [load])
 
+  // Keep the day fresh without a manual reload: whenever the app comes back to the front, and every 2 minutes while open.
+  const [refreshKey, setRefreshKey] = useState(0)
+  useEffect(() => {
+    const go = () => { if (document.visibilityState === 'visible') { load(); loadRH(); setRefreshKey(k => k + 1) } }
+    document.addEventListener('visibilitychange', go)
+    window.addEventListener('focus', go)
+    const id = setInterval(go, 120000)
+    return () => { document.removeEventListener('visibilitychange', go); window.removeEventListener('focus', go); clearInterval(id) }
+  }, [load, loadRH])
+  useEffect(() => { setGcal([]) }, [date])
   useEffect(() => {
     let cancelled = false
-    setGcal([])
     fetch(`/api/gcal?from=${date}&to=${date}`).then(async r => ({ ok: r.ok, b: await r.json().catch(() => ({})) as { events?: GEvent[]; error?: string } }))
       .then(({ ok, b }) => { if (cancelled) return; if (ok) setGcal(b.events ?? []); else setErr('Google Calendar: ' + (b.error ?? 'unavailable')) })
       .catch(() => { /* offline: keep going with FlowState data */ })
     return () => { cancelled = true }
-  }, [date])
+  }, [date, refreshKey])
   useEffect(() => {
     if (!layersOn) { setLayerEv([]); return }
     let cancelled = false
     fetch(`/api/calendar-layers?from=${date}&to=${date}&layers=${encodeURIComponent(layersOn)}`).then(r => r.json())
       .then((d: { events?: GEvent[] }) => { if (!cancelled) setLayerEv(d.events ?? []) }).catch(() => { /* ignore */ })
     return () => { cancelled = true }
-  }, [date, layersOn])
+  }, [date, layersOn, refreshKey])
 
   // ---- build the day's list ----
   const { allDay, timed, anytime, doneItems } = useMemo(() => {
@@ -115,6 +143,7 @@ export default function CalPage() {
     }
     for (const g of gcal) items.push({ key: 'g' + g.id, kind: 'gcal', title: g.title, color: GCAL_COLOR, start: g.allDay ? null : g.startMin, end: g.allDay ? null : g.endMin, allDay: g.allDay, gcal: g, sub: 'Google' })
     for (const g of layerEv) items.push({ key: 'l' + g.id, kind: 'layer', title: g.title, color: g.color ?? layers.find(l => l.id === g.layer)?.color ?? C.sec, start: g.allDay ? null : g.startMin, end: g.allDay ? null : g.endMin, allDay: g.allDay, sub: layers.find(l => l.id === g.layer)?.name })
+    for (const i of items) if (i.kind !== 'task' && ticked.includes(date + '|' + i.key)) i.done = true
     const byStart = (a: Item, b: Item) => (a.start ?? 0) - (b.start ?? 0)
     const live = items.filter(i => !i.done)
     return {
@@ -123,7 +152,7 @@ export default function CalPage() {
       anytime: live.filter(i => !i.allDay && i.start === null),
       doneItems: items.filter(i => i.done),
     }
-  }, [date, tasks, reminders, habits, gcal, layerEv, layers])
+  }, [date, tasks, reminders, habits, gcal, layerEv, layers, ticked])
 
   // ---- now line / next up ----
   const [nowMin, setNowMin] = useState(() => { const n = new Date(); return n.getHours() * 60 + n.getMinutes() })
@@ -162,9 +191,9 @@ export default function CalPage() {
         <span style={{ display: 'block', fontSize: '0.95rem', fontWeight: 650, lineHeight: 1.3, overflowWrap: 'anywhere', textDecoration: i.done ? 'line-through' : 'none', opacity: i.done ? 0.5 : 1 }}>{i.title}</span>
         <span style={{ fontSize: '0.72rem', color: C.muted }}>{[i.sub, i.start !== null && i.end !== null ? fmt(i.start) + '–' + fmt(i.end % 1440) : null].filter(Boolean).join(' · ')}</span>
       </span>
-      {i.kind === 'task' && !i.done && i.task && (
-        <span role="button" aria-label="Done" onClick={e => { e.stopPropagation(); markDone(i.task!) }} style={{ alignSelf: 'center', width: 30, height: 30, borderRadius: 15, border: '2px solid ' + C.green + '99', display: 'grid', placeItems: 'center', color: C.green, flexShrink: 0 }}>✓</span>
-      )}
+      <span role="button" aria-label={i.done ? 'Undo' : 'Tick off'}
+        onClick={e => { e.stopPropagation(); if (i.kind !== 'task' || !i.task) toggleTick(i.key); else if (i.done) patchTask(i.task, { status: 'Not started' }, 'push'); else markDone(i.task) }}
+        style={{ alignSelf: 'center', width: 30, height: 30, borderRadius: 15, border: '2px solid ' + C.green + (i.done ? 'ff' : '66'), background: i.done ? C.green + '33' : 'transparent', display: 'grid', placeItems: 'center', color: C.green, flexShrink: 0, fontSize: '0.9rem' }}>{i.done ? '✓' : ''}</span>
     </button>
   )
 
