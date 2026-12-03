@@ -23,6 +23,7 @@ export type Reminder = {
   alertMin?: number | null
   // Show as a block in the calendar grid (taking up its time) instead of a chip in the strip at the top. (067_reminder_block.sql)
   asBlock?: boolean
+  link?: string | null   // Skype / Zoom / any URL (069_reminder_link.sql)
 }
 
 export function reminderOccursOn(r: Reminder, dateStr: string): boolean {
@@ -73,6 +74,6 @@ export function describeRecurrence(rec: ReminderRecurrence): string {
   }
 }
 
-export function fetchRemindersRow(row: { id: string; title: string; emoji: string; color: string; start_date: string; recurrence: unknown; time_label: string; duration_min?: number | null; alert_min?: number | null; show_block?: boolean | null }): Reminder {
-  return { id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date, recurrence: row.recurrence as ReminderRecurrence, timeLabel: row.time_label, durationMin: row.duration_min ?? 30, alertMin: row.alert_min ?? null, asBlock: !!row.show_block }
+export function fetchRemindersRow(row: { id: string; title: string; emoji: string; color: string; start_date: string; recurrence: unknown; time_label: string; duration_min?: number | null; alert_min?: number | null; show_block?: boolean | null; link?: string | null }): Reminder {
+  return { id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date, recurrence: row.recurrence as ReminderRecurrence, timeLabel: row.time_label, durationMin: row.duration_min ?? 30, alertMin: row.alert_min ?? null, asBlock: !!row.show_block, link: row.link ?? null }
 }

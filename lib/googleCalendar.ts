@@ -162,7 +162,7 @@ async function fetchEvents(calendarId: string, from: string, to: string, opt: { 
 
 export type PushReminder = {
   id: string; title: string; emoji: string; start_date: string; time_label: string | null; duration_min: number | null
-  recurrence: { type: string; every?: number; unit?: string } | null; alert_min: number | null; google_event_id: string | null
+  recurrence: { type: string; every?: number; unit?: string } | null; alert_min: number | null; google_event_id: string | null; link?: string | null
 }
 
 function parseLabel(label: string | null): number | null {
@@ -203,7 +203,7 @@ export async function upsertReminderEvent(r: PushReminder): Promise<string | nul
     start: { dateTime: `${r.start_date}T${hhmm(startMin)}`, timeZone: CAL_TZ },
     end: { dateTime: `${r.start_date}T${hhmm(endMin)}`, timeZone: CAL_TZ },
     recurrence: rruleFor(r.recurrence),
-    description: 'Reminder from FlowState',
+    description: r.link ? 'Reminder from FlowState\n' + r.link : 'Reminder from FlowState',
     extendedProperties: { private: { flowstate: '1', reminderId: r.id } },
     reminders: { useDefault: false, overrides: r.alert_min === -1 ? [] : [{ method: 'popup', minutes: r.alert_min }] },
   }

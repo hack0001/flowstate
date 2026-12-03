@@ -12,7 +12,7 @@
       "schedule": "30 6 * * *"
     },
     {
-      "path": "/api/cron/morning-summary?mode=evening",
+      "path": "/api/cron/evening-summary",
       "schedule": "0 18 * * *"
     }
   ]

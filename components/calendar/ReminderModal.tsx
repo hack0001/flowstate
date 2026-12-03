@@ -8,6 +8,7 @@ import { generateDailyPlan, getDailyPlanSettings, saveDailyPlanSettings, getDail
 import { type Reminder, type ReminderRecurrence, reminderOccursOn, describeRecurrence } from '@/lib/reminders'
 import { C } from '@/lib/theme'
 import { MONTHS, DAY_ABBR, Task, HoverTip, OrgMove, OverdueMove, HabitBlock, TYPE_LIMITS, getMondayOfWeek, centeredStart, addDays, toDateStr, rescheduleOptions, fmtWeekRange, TL_START_MIN, TL_END_MIN, TL_SNAP_MIN, TL_ZOOM_LEVELS, TL_DEFAULT_ZOOM_IDX, TL_DEFAULT_DURATION, minutesToHHMM, hhmmToMinutes, parseTimeLabel, TLBlock, autoPlaceTasks, buildOrganisePlan } from '@/lib/calendarUtils'
+import { LinkRow } from '@/components/calendar/LinkRow'
 import { AlertSelect } from '@/components/calendar/AlertSelect'
 import { TaskCard } from '@/components/calendar/TaskCard'
 import { TimelineBlock } from '@/components/calendar/TimelineBlock'
@@ -15,7 +16,7 @@ import { TimelineDay } from '@/components/calendar/TimelineDay'
 import { QuickAdd } from '@/components/calendar/QuickAdd'
 
 /* props below are the parent page's state/handlers this modal reads */
-export function ReminderModal({ showReminderModal, setShowReminderModal, setEditingReminder, reminderDraft, editingReminder, setReminderDraft, saveReminder, deleteReminder }: { showReminderModal: boolean; setShowReminderModal: Dispatch<SetStateAction<boolean>>; setEditingReminder: Dispatch<SetStateAction<Reminder | null>>; reminderDraft: { title: string; emoji: string; color: string; startDate: string; recurrence: ReminderRecurrence; timeLabel: string; durationMin: number; alertMin: number | null; asBlock: boolean; }; editingReminder: Reminder | null; setReminderDraft: Dispatch<SetStateAction<{ title: string; emoji: string; color: string; startDate: string; recurrence: ReminderRecurrence; timeLabel: string; durationMin: number; alertMin: number | null; asBlock: boolean; }>>; saveReminder: () => void; deleteReminder: (id: string) => void }) {
+export function ReminderModal({ showReminderModal, setShowReminderModal, setEditingReminder, reminderDraft, editingReminder, setReminderDraft, saveReminder, deleteReminder }: { showReminderModal: boolean; setShowReminderModal: Dispatch<SetStateAction<boolean>>; setEditingReminder: Dispatch<SetStateAction<Reminder | null>>; reminderDraft: { title: string; emoji: string; color: string; startDate: string; recurrence: ReminderRecurrence; timeLabel: string; durationMin: number; alertMin: number | null; asBlock: boolean; link: string; }; editingReminder: Reminder | null; setReminderDraft: Dispatch<SetStateAction<{ title: string; emoji: string; color: string; startDate: string; recurrence: ReminderRecurrence; timeLabel: string; durationMin: number; alertMin: number | null; asBlock: boolean; link: string; }>>; saveReminder: () => void; deleteReminder: (id: string) => void }) {
   if (!(showReminderModal)) return null
   return (
     
@@ -111,6 +112,7 @@ export function ReminderModal({ showReminderModal, setShowReminderModal, setEdit
                 Take up its time in the calendar (show as a block, not a chip at the top)
               </label>
               <AlertSelect value={reminderDraft.alertMin} onChange={v => setReminderDraft(d => ({ ...d, alertMin: v }))} nullLabel="No alert (not sent to Google)" />
+              <LinkRow value={reminderDraft.link} onChange={v => setReminderDraft(d => ({ ...d, link: v }))} />
               {/* Start date */}
               <div>
                 <label style={{ fontSize:'0.65rem', fontWeight:700, color:C.muted, textTransform:'uppercase', letterSpacing:'0.08em', display:'block', marginBottom:'0.3rem' }}>Start date</label>

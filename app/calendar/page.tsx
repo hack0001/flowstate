@@ -116,7 +116,7 @@ function CalendarPageInner() {
   const [reminders, setReminders] = useState<Reminder[]>([])
   const [showReminderModal, setShowReminderModal] = useState(false)
   const [editingReminder, setEditingReminder] = useState<Reminder | null>(null)
-  const [reminderDraft, setReminderDraft] = useState<{ title:string; emoji:string; color:string; startDate:string; recurrence:ReminderRecurrence; timeLabel:string; durationMin:number; alertMin:number|null; asBlock:boolean }>({ title:'', emoji:'', color:C.green, startDate:todayStr, recurrence:{ type:'daily' }, timeLabel:'', durationMin:30, alertMin:null, asBlock:false })
+  const [reminderDraft, setReminderDraft] = useState<{ title:string; emoji:string; color:string; startDate:string; recurrence:ReminderRecurrence; timeLabel:string; durationMin:number; alertMin:number|null; asBlock:boolean; link:string }>({ title:'', emoji:'', color:C.green, startDate:todayStr, recurrence:{ type:'daily' }, timeLabel:'', durationMin:30, alertMin:null, asBlock:false, link:'' })
 
   // Hover tooltip — schedule items (task cards, reminder chips, habit chips)
   // truncate their title in the compact day column, so hovering shows the
@@ -257,10 +257,10 @@ function CalendarPageInner() {
     } catch { setDiag('Check failed — is the app deployed?') }
   }
   const [testMsg, setTestMsg] = useState<string | null>(null)
-  async function sendTestNotification() {
+  async function sendTestNotification(evening = false) {
     setTestMsg('Sending…')
     try {
-      const r = await fetch('/api/cron/morning-summary')
+      const r = await fetch(evening ? '/api/cron/evening-summary' : '/api/cron/morning-summary')
       const d = await r.json().catch(() => ({ error: 'server error ' + r.status + ' (not JSON)' })) as { ok?: boolean; sent?: string[]; failed?: string[]; error?: string }
       setTestMsg(r.ok && d.ok ? 'Sent (' + (d.sent ?? []).join(', ') + ')' + (d.failed?.length ? ' — failed: ' + d.failed.join(', ') : '') + '. Check your phone.' : 'Failed: ' + (d.error ?? r.status))
     } catch { setTestMsg('Failed: could not reach the server') }
@@ -506,7 +506,7 @@ function CalendarPageInner() {
     } catch {}
     supabase.from('reminders').select('*').order('start_date').then(({ data }) => {
       if (!data || data.length === 0) return
-      const r = data.map(row => ({ id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date as string, recurrence: row.recurrence as ReminderRecurrence, timeLabel: row.time_label as string, durationMin: (row.duration_min as number | null) ?? 30, alertMin: (row.alert_min as number | null) ?? null, asBlock: !!row.show_block }))
+      const r = data.map(row => ({ id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date as string, recurrence: row.recurrence as ReminderRecurrence, timeLabel: row.time_label as string, durationMin: (row.duration_min as number | null) ?? 30, alertMin: (row.alert_min as number | null) ?? null, asBlock: !!row.show_block, link: (row.link as string | null) ?? null }))
       setReminders(r)
       try { localStorage.setItem('flowstate_reminders', JSON.stringify(r)) } catch {}
     })
@@ -997,8 +997,8 @@ function CalendarPageInner() {
   function openReminderForm(r: Reminder | null) {
     setEditingReminder(r)
     setReminderDraft(r
-      ? { title:r.title, emoji:r.emoji, color:r.color, startDate:r.startDate, recurrence:{ ...r.recurrence } as ReminderRecurrence, timeLabel:r.timeLabel, durationMin:r.durationMin ?? 30, alertMin:r.alertMin ?? null, asBlock:!!r.asBlock }
-      : { title:'', emoji:'', color:C.green, startDate:todayStr, recurrence:{ type:'daily' }, timeLabel:'', durationMin:30, alertMin:30, asBlock:false }
+      ? { title:r.title, emoji:r.emoji, color:r.color, startDate:r.startDate, recurrence:{ ...r.recurrence } as ReminderRecurrence, timeLabel:r.timeLabel, durationMin:r.durationMin ?? 30, alertMin:r.alertMin ?? null, asBlock:!!r.asBlock, link:r.link ?? '' }
+      : { title:'', emoji:'', color:C.green, startDate:todayStr, recurrence:{ type:'daily' }, timeLabel:'', durationMin:30, alertMin:30, asBlock:false, link:'' }
     )
     setShowReminderModal(true)
   }
@@ -1010,24 +1010,28 @@ function CalendarPageInner() {
       title: reminderDraft.title.trim(), emoji: reminderDraft.emoji,
       color: reminderDraft.color, startDate: reminderDraft.startDate,
       recurrence: reminderDraft.recurrence, timeLabel: reminderDraft.timeLabel,
-      durationMin: reminderDraft.durationMin, alertMin: reminderDraft.alertMin, asBlock: reminderDraft.asBlock,
+      durationMin: reminderDraft.durationMin, alertMin: reminderDraft.alertMin, asBlock: reminderDraft.asBlock, link: normaliseUrl(reminderDraft.link) || null,
     }
     setReminders(prev => {
       const next = editingReminder ? prev.map(x => x.id === r.id ? r : x) : [...prev, r]
       try { localStorage.setItem('flowstate_reminders', JSON.stringify(next)) } catch {}
       return next
     })
-    supabase.from('reminders')
-      .upsert({ id: r.id, title: r.title, emoji: r.emoji, color: r.color, start_date: r.startDate, recurrence: r.recurrence, time_label: r.timeLabel, duration_min: r.durationMin, alert_min: r.alertMin ?? null, show_block: !!r.asBlock }, { onConflict: 'id' })
-      .then(async ({ error }) => {
-        if (error && /show_block/.test(error.message)) {
-          // Migration 067 not run yet: save everything else, and say why the block option didn't stick.
-          setGcalErr('Saved, but "take up its time" needs migration 067_reminder_block.sql in Supabase.')
-          const { error: e2 } = await supabase.from('reminders').upsert({ id: r.id, title: r.title, emoji: r.emoji, color: r.color, start_date: r.startDate, recurrence: r.recurrence, time_label: r.timeLabel, duration_min: r.durationMin, alert_min: r.alertMin ?? null }, { onConflict: 'id' })
-          if (!e2) pushReminder(r.id)
-        } else if (error) console.error('[reminders] upsert failed:', error.message, error)
-        else pushReminder(r.id)
-      })
+    // New columns (show_block 067, link 069) are dropped on retry if their migration hasn't run yet.
+    const payload: Record<string, unknown> = { id: r.id, title: r.title, emoji: r.emoji, color: r.color, start_date: r.startDate, recurrence: r.recurrence, time_label: r.timeLabel, duration_min: r.durationMin, alert_min: r.alertMin ?? null, show_block: !!r.asBlock }
+    if ((r.link ?? '') !== (editingReminder?.link ?? '')) payload.link = r.link ?? null
+    ;(async () => {
+      let res = await supabase.from('reminders').upsert(payload, { onConflict: 'id' })
+      for (let i = 0; res.error && i < 2; i++) {
+        const col = /show_block/.test(res.error.message) ? 'show_block' : /link/.test(res.error.message) ? 'link' : null
+        if (!col) break
+        setGcalErr(col === 'link' ? 'Saved, but links on reminders need migration 069_reminder_link.sql in Supabase.' : 'Saved, but "take up its time" needs migration 067_reminder_block.sql in Supabase.')
+        delete payload[col]
+        res = await supabase.from('reminders').upsert(payload, { onConflict: 'id' })
+      }
+      if (res.error) console.error('[reminders] upsert failed:', res.error.message)
+      else pushReminder(r.id)
+    })()
     setShowReminderModal(false)
     setEditingReminder(null)
   }
@@ -1592,7 +1596,8 @@ function CalendarPageInner() {
           <h2 style={{ margin:'0 0 0.8rem', fontSize:'1rem', fontWeight:800, color:C.text }}>Google connection check</h2>
           <pre style={{ margin:0, whiteSpace:'pre-wrap', overflowWrap:'anywhere', fontFamily:'inherit', fontSize:'0.78rem', color:C.sec, lineHeight:1.5 }}>{diag}</pre>
           <button onClick={pushAllToGoogle} disabled={syncingAll} style={{ marginTop:'1rem', padding:'0.5rem 1rem', background:GCAL_COLOR, border:'none', borderRadius:'0.5rem', color:'#001', fontWeight:800, cursor:'pointer', fontFamily:'inherit', fontSize:'0.78rem', opacity:syncingAll?0.6:1 }}>{syncingAll ? 'Pushing…' : 'Push all alerts to Google now'}</button>
-          <button onClick={sendTestNotification} style={{ marginTop:'1rem', marginLeft:'0.5rem', padding:'0.5rem 1rem', background:'transparent', border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.text, fontWeight:800, cursor:'pointer', fontFamily:'inherit', fontSize:'0.78rem' }}>Send test notification</button>
+          <button onClick={() => sendTestNotification()} style={{ marginTop:'1rem', marginLeft:'0.5rem', padding:'0.5rem 1rem', background:'transparent', border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.text, fontWeight:800, cursor:'pointer', fontFamily:'inherit', fontSize:'0.78rem' }}>Send test notification</button>
+          <button onClick={() => sendTestNotification(true)} style={{ marginTop:'1rem', marginLeft:'0.5rem', padding:'0.5rem 1rem', background:'transparent', border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.text, fontWeight:800, cursor:'pointer', fontFamily:'inherit', fontSize:'0.78rem' }}>Send tomorrow's summary</button>
           {testMsg && <p style={{ margin:'0.6rem 0 0', fontSize:'0.78rem', color:C.sec, overflowWrap:'anywhere' }}>{testMsg}</p>}
           {syncMsgAll && <pre style={{ margin:'0.8rem 0 0', whiteSpace:'pre-wrap', overflowWrap:'anywhere', fontFamily:'inherit', fontSize:'0.76rem', color:C.green, lineHeight:1.5 }}>{syncMsgAll}</pre>}
         </Modal>

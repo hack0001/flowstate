@@ -45,17 +45,24 @@ export async function GET(req: NextRequest) {
     .eq('due_date', today).neq('status', 'Done').neq('archived', true).order('start_time', { ascending: true, nullsFirst: false }).limit(15)
   const { data: rems } = await db.from('reminders').select('*')
   const todays = (rems ?? []).map(fetchRemindersRow).filter(r => reminderOccursOn(r, today))
-  let events: { title: string; startMin: number | null }[] = []
-  try { events = await listEvents(today, today) } catch { /* calendar not authorised: skip */ }
-  let games: { title: string; startMin: number | null }[] = []
-  try { games = await layerEvents('liverpool', today, today) } catch { /* ignore */ }
-
-  // iCloud calendars (Family, Work, Home...) and contact birthdays, when connected.
-  const icl: { title: string; startMin: number | null }[] = []
-  if (icloudConfigured()) {
-    try { for (const c of await icloudCalendars()) { try { icl.push(...await icloudEvents(c.href, today, today)) } catch { /* skip */ } } } catch { /* ignore */ }
-    try { icl.push(...await icloudBirthdays(today, today)) } catch { /* ignore */ }
+  // Google, Liverpool and iCloud are fetched in parallel, each with a time limit, so one slow service can never
+  // stop the push from going out (it just leaves that part out).
+  type Ev = { title: string; startMin: number | null }
+  const limit = <T,>(p: Promise<T>, fallback: T, ms = 9000): Promise<T> =>
+    Promise.race([p.catch(() => fallback), new Promise<T>(r => setTimeout(() => r(fallback), ms))])
+  const iclAll = async (): Promise<Ev[]> => {
+    if (!icloudConfigured()) return []
+    const out: Ev[] = []
+    const cals = await icloudCalendars()
+    await Promise.all(cals.map(async c => { try { out.push(...await icloudEvents(c.href, today, today)) } catch { /* skip */ } }))
+    try { out.push(...await icloudBirthdays(today, today)) } catch { /* skip */ }
+    return out
   }
+  const [events, games, icl] = await Promise.all([
+    limit<Ev[]>(listEvents(today, today), []),
+    limit<Ev[]>(layerEvents('liverpool', today, today), []),
+    limit<Ev[]>(iclAll(), []),
+  ])
 
   const timed = [
     ...icl.map(e => ({ t: e.startMin, text: e.title })),
@@ -88,6 +95,7 @@ export async function GET(req: NextRequest) {
     const res = await fetch(chatHook, { method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: JSON.stringify({ text: '*' + title + '*\n' + text }) })
     ;(res.ok ? sent : failed).push('google-chat ' + res.status)
   }
+  console.log('[summary]', evening ? 'evening' : 'morning', today, 'sent:', sent.join(',') || '-', 'failed:', failed.join(',') || '-')
   if (failed.length && !sent.length) return NextResponse.json({ error: failed.join(', ') }, { status: 502 })
   return NextResponse.json({ ok: true, sent, failed })
   } catch (e) {

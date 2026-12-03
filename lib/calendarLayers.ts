@@ -1,3 +1,4 @@
+import { unstable_cache } from 'next/cache'
 import { listCalendars, listCalendarEvents, type GcalEvent } from '@/lib/googleCalendar'
 import { icloudConfigured, icloudCalendars, icloudEvents, icloudBirthdays } from '@/lib/icloudCalendar'
 
@@ -50,10 +51,21 @@ const minIn = (d: Date, tz: string) => {
 // It is the same one subscribed in Google Calendar; public calendars can be read by id. If Google can't
 // serve it we fall back to fixturedownload.com's league + Champions League feed (no domestic cups).
 const LFC_CALENDAR_ID = 'dpqj0f4137m5brcrar1jn1vs64@group.calendar.google.com'
+// Fixtures rarely change, so the whole window is fetched ONCE a day and kept in Next's shared data cache (it survives
+// between requests and servers); every layer / search / summary then just filters it. The cache key includes today's
+// date, so a fresh copy is pulled every day (revalidate is a second safety net).
+const dayShift = (n: number) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10)
+const todayKey = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' })
+async function liverpoolWide(): Promise<GcalEvent[]> {
+  const ev = await listCalendarEvents(LFC_CALENDAR_ID, dayShift(-400), dayShift(800))
+  if (ev.length === 0) throw new Error('no fixtures')      // thrown = not cached, so an empty answer never sticks for a day
+  return ev.map(e => ({ ...e, title: '⚽ ' + e.title.replace(/^⚽\s*/, '') }))
+}
+const liverpoolCached = (day: string) => unstable_cache(liverpoolWide, ['liverpool-fixtures-v1', day], { revalidate: 86400 })()
 async function liverpoolAll(from: string, to: string): Promise<GcalEvent[]> {
   try {
-    const ev = await listCalendarEvents(LFC_CALENDAR_ID, from, to)
-    if (ev.length > 0) return ev.map(e => ({ ...e, title: '⚽ ' + e.title.replace(/^⚽\s*/, '') }))
+    const all = await liverpoolCached(todayKey())
+    return all.filter(e => e.date >= from && e.date <= to)
   } catch { /* fall through to the feed */ }
   return liverpool(from, to)
 }
@@ -81,6 +93,15 @@ async function liverpool(from: string, to: string): Promise<GcalEvent[]> {
   return out
 }
 
+// Christian holidays: same idea, one fetch a day.
+const christianWide = () => listCalendarEvents(CHRISTIAN_ID, dayShift(-400), dayShift(800))
+async function christianAll(from: string, to: string): Promise<GcalEvent[]> {
+  try {
+    const all = await unstable_cache(christianWide, ['christian-holidays-v1', todayKey()], { revalidate: 86400 })()
+    return all.filter(e => e.date >= from && e.date <= to)
+  } catch { return listCalendarEvents(CHRISTIAN_ID, from, to) }
+}
+
 async function ukHolidays(from: string, to: string): Promise<GcalEvent[]> {
   const res = await fetch('https://www.gov.uk/bank-holidays.json', { next: { revalidate: 24 * 3600 } })
   if (!res.ok) throw new Error('gov.uk bank holidays ' + res.status)
@@ -104,7 +125,7 @@ async function birthdays(from: string, to: string): Promise<GcalEvent[]> {
 export async function layerEvents(layer: string, from: string, to: string): Promise<GcalEvent[]> {
   if (layer === 'liverpool') return liverpoolAll(from, to)
   if (layer === 'uk') return ukHolidays(from, to)
-  if (layer === 'christian') return listCalendarEvents(CHRISTIAN_ID, from, to)
+  if (layer === 'christian') return christianAll(from, to)
   if (layer === 'birthdays') return birthdays(from, to)
   if (layer === 'icbday') return icloudBirthdays(from, to)
   if (layer.startsWith('ic:')) return icloudEvents(layer.slice(3), from, to)

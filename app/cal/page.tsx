@@ -75,7 +75,7 @@ export default function CalPage() {
   const loadRH = useCallback(() => {
     supabase.from('reminders').select('*').then(({ data }) => {
       if (!data) return
-      setReminders(data.map(row => ({ id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date as string, recurrence: row.recurrence as ReminderRecurrence, timeLabel: (row.time_label as string) ?? '', durationMin: (row.duration_min as number | null) ?? 30, alertMin: (row.alert_min as number | null) ?? null, asBlock: !!row.show_block })))
+      setReminders(data.map(row => ({ id: row.id, title: row.title, emoji: row.emoji, color: row.color, startDate: row.start_date as string, recurrence: row.recurrence as ReminderRecurrence, timeLabel: (row.time_label as string) ?? '', durationMin: (row.duration_min as number | null) ?? 30, alertMin: (row.alert_min as number | null) ?? null, asBlock: !!row.show_block, link: (row.link as string | null) ?? null })))
     })
     supabase.from('habit_blocks').select('*').then(({ data }) => {
       if (!data) return
@@ -146,7 +146,7 @@ export default function CalPage() {
     }
     for (const r of reminders) if (reminderOccursOn(r, date)) {
       const s = parseTimeLabel(r.timeLabel)
-      items.push({ key: 'r' + r.id, kind: 'reminder', title: (r.emoji ? r.emoji + ' ' : '') + r.title, color: r.color || C.amber, start: s, end: s !== null ? s + r.durationMin : null, allDay: false, sub: 'Reminder', block: !!r.asBlock })
+      items.push({ key: 'r' + r.id, kind: 'reminder', title: (r.emoji ? r.emoji + ' ' : '') + r.title, color: r.color || C.amber, start: s, end: s !== null ? s + r.durationMin : null, allDay: false, sub: 'Reminder', block: !!r.asBlock, link: r.link ?? null })
     }
     for (const h of habits) if (h.days.includes(dow)) {
       const s = parseTimeLabel(h.timeLabel)

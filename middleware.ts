@@ -18,7 +18,7 @@ import { allowedEmails, isAllowedEmail } from '@/lib/authConfig'
 // ============================================================
 
 const PUBLIC_PATHS = ['/login', '/auth/callback']
-const SELF_AUTHENTICATED_PATHS = ['/api/gsc/cron', '/api/cron/morning-summary']
+const SELF_AUTHENTICATED_PATHS = ['/api/gsc/cron', '/api/cron/morning-summary', '/api/cron/evening-summary']
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
