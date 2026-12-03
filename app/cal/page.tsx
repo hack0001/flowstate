@@ -1,5 +1,6 @@
 'use client'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { C } from '@/lib/theme'
 import { type Reminder, type ReminderRecurrence, reminderOccursOn } from '@/lib/reminders'
@@ -23,6 +24,14 @@ const input: React.CSSProperties = { width: '100%', boxSizing: 'border-box', pad
 
 export default function CalPage() {
   const todayStr = toDateStr(new Date())
+  // Big screen with a mouse (Mac / PC): this app opens the full calendar instead of the phone agenda.
+  const router = useRouter()
+  const [desktop, setDesktop] = useState<boolean | null>(null)
+  useEffect(() => {
+    const big = window.matchMedia('(min-width: 900px) and (pointer: fine)').matches
+    setDesktop(big)
+    if (big && new URLSearchParams(window.location.search).get('phone') !== '1') router.replace('/calendar')
+  }, [router])
   const [date, setDate] = useState(todayStr)
   const [tasks, setTasks] = useState<Task[]>([])
   const [overdue, setOverdue] = useState<Task[]>([])
@@ -158,6 +167,8 @@ export default function CalPage() {
       )}
     </button>
   )
+
+  if (desktop === null || (desktop && !new URLSearchParams(window.location.search).get('phone'))) return <div style={{ minHeight: '100dvh', background: C.bg }} />
 
   return (
     <div style={{ minHeight: '100dvh', background: C.bg, color: C.text, fontFamily: 'system-ui,sans-serif', paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'calc(6rem + env(safe-area-inset-bottom))' }}>
