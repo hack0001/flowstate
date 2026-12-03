@@ -35,6 +35,14 @@ export default function CalPage() {
     setDesktop(big)
     if (big && new URLSearchParams(window.location.search).get('phone') !== '1') router.replace('/calendar')
   }, [router])
+  // The installed app can wake up with an expired sign-in (it restores the old page without asking the server): send it to /login.
+  useEffect(() => {
+    const check = () => { supabase.auth.getUser().then(({ data, error }) => { if (!data.user && !error?.message?.toLowerCase().includes('fetch')) window.location.replace('/login?next=/cal') }) }
+    check()
+    const onVis = () => { if (document.visibilityState === 'visible') check() }
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [])
   const [date, setDate] = useState(todayStr)
   const [tasks, setTasks] = useState<Task[]>([])
   const [overdue, setOverdue] = useState<Task[]>([])
@@ -115,8 +123,8 @@ export default function CalPage() {
   useEffect(() => { setGcal([]) }, [date])
   useEffect(() => {
     let cancelled = false
-    fetch(`/api/gcal?from=${date}&to=${date}`).then(async r => ({ ok: r.ok, b: await r.json().catch(() => ({})) as { events?: GEvent[]; error?: string } }))
-      .then(({ ok, b }) => { if (cancelled) return; if (ok) setGcal(b.events ?? []); else setErr('Google Calendar: ' + (b.error ?? 'unavailable')) })
+    fetch(`/api/gcal?from=${date}&to=${date}`).then(async r => ({ ok: r.ok, status: r.status, b: await r.json().catch(() => ({})) as { events?: GEvent[]; error?: string } }))
+      .then(({ ok, status, b }) => { if (cancelled) return; if (status === 401) { window.location.replace('/login?next=/cal'); return } if (ok) setGcal(b.events ?? []); else setErr('Google Calendar: ' + (b.error ?? 'unavailable')) })
       .catch(() => { /* offline: keep going with FlowState data */ })
     return () => { cancelled = true }
   }, [date, refreshKey])
