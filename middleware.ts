@@ -85,5 +85,5 @@ export const config = {
   // Everything except Next internals and the static files a signed-out
   // browser legitimately needs (favicon/icons/manifest). Public assets are
   // not sensitive; pages and APIs all go through the gate above.
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|icon.png|apple-icon.png|manifest.json|icons/).*)'],
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|icon.png|apple-icon.png|manifest.json|cal.webmanifest|icons/).*)'],
 }
