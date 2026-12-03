@@ -16,6 +16,7 @@ export type Task = {
   notion_id: string | null; notion_url: string | null; priority: string | null
   start_time: string | null; duration_min: number | null
   alert_min?: number | null
+  link?: string | null   // Skype / Zoom / any URL (068_task_link.sql)
 }
 
 export type HoverTip = { x: number; y: number; color: string; title: string; lines: string[] }
@@ -154,7 +155,7 @@ export function anchorForTask(t: Task): number {
 }
 
 // A Google Calendar event (read-only on this page; fetched via /api/gcal).
-export type GEvent = { id: string; title: string; date: string; startMin: number | null; endMin: number | null; allDay: boolean; link: string | null; readOnly?: boolean; layer?: string; color?: string }
+export type GEvent = { id: string; title: string; date: string; startMin: number | null; endMin: number | null; allDay: boolean; link: string | null; joinLink?: string | null; readOnly?: boolean; layer?: string; color?: string }
 export const GCAL_COLOR = '#4d9fff'
 
 export type TLBlock = { id: string; kind: 'task' | 'reminder' | 'habit' | 'gcal'; title: string; color: string; start: number; duration: number; timed: boolean; task?: Task; reminder?: Reminder; habit?: HabitBlock; gcal?: GEvent }

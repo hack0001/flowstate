@@ -9,6 +9,7 @@ import { type Reminder, type ReminderRecurrence, reminderOccursOn, describeRecur
 import { C } from '@/lib/theme'
 import { GEvent, MONTHS, DAY_ABBR, Task, HoverTip, OrgMove, OverdueMove, HabitBlock, TYPE_LIMITS, getMondayOfWeek, centeredStart, addDays, toDateStr, rescheduleOptions, fmtWeekRange, GCAL_COLOR, TL_START_MIN, TL_FOCUS_MIN, TL_END_MIN, TL_SNAP_MIN, TL_ZOOM_LEVELS, TL_DEFAULT_ZOOM_IDX, TL_DEFAULT_DURATION, minutesToHHMM, hhmmToMinutes, parseTimeLabel, TLBlock, autoPlaceTasks, buildOrganisePlan } from '@/lib/calendarUtils'
 import { planOrganise } from '@/lib/organiseDay'
+import { normaliseUrl } from '@/lib/links'
 import { TaskCard } from '@/components/calendar/TaskCard'
 import { TimelineBlock } from '@/components/calendar/TimelineBlock'
 import { TimelineDay } from '@/components/calendar/TimelineDay'
@@ -99,6 +100,7 @@ function CalendarPageInner() {
   const [editStartTime, setEditStartTime] = useState('')
   const [editDurationMin, setEditDurationMin] = useState(TL_DEFAULT_DURATION)
   const [editAlertMin, setEditAlertMin] = useState<number | null>(null)
+  const [editLink, setEditLink] = useState('')
   const [savingEdit, setSavingEdit] = useState(false)
   // true when the modal is being used to create a brand-new task (opened by
   // double-clicking empty Timeline space) rather than edit an existing one —
@@ -863,6 +865,7 @@ function CalendarPageInner() {
     setEditStartTime(task.start_time ?? '')
     setEditDurationMin(task.duration_min ?? TL_DEFAULT_DURATION)
     setEditAlertMin(task.alert_min ?? null)
+    setEditLink(task.link ?? '')
   }
 
   // Opens the same edit modal in "create" mode, pre-filled with the date and
@@ -888,6 +891,7 @@ function CalendarPageInner() {
     setEditStartTime(startTime)
     setEditDurationMin(TL_DEFAULT_DURATION)
     setEditAlertMin(null)
+    setEditLink('')
   }
 
   function closeEditModal() {
@@ -899,7 +903,9 @@ function CalendarPageInner() {
     if (!editingTask || !editTitle.trim()) return
     setSavingEdit(true)
     try {
-      const timeFields = { start_time: editStartTime || null, duration_min: editStartTime ? editDurationMin : null, alert_min: editAlertMin }
+      // The link column only exists once migration 068 has run, so only send it when it was actually changed.
+      const linkChanged = normaliseUrl(editLink) !== (editingTask.link ?? '')
+      const timeFields = { start_time: editStartTime || null, duration_min: editStartTime ? editDurationMin : null, alert_min: editAlertMin, ...(linkChanged ? { link: normaliseUrl(editLink) || null } : {}) }
       if (isCreatingTask) {
         const { data, error } = await supabase
           .from('master_tasks')
@@ -1529,7 +1535,7 @@ function CalendarPageInner() {
       {<RecommendModal showRecModal={showRecModal} setShowRecModal={setShowRecModal} setRecCandidates={setRecCandidates} openRecommendModal={openRecommendModal} recDateChoice={recDateChoice} recDate={recDate} recLoading={recLoading} recCandidates={recCandidates} selectAllRec={selectAllRec} toggleRecCandidate={toggleRecCandidate} recResult={recResult} confirmRecommend={confirmRecommend} recCommitting={recCommitting} />}
 
       {/* Edit task modal */}
-      {<EditTaskModal editingTask={editingTask} closeEditModal={closeEditModal} isCreatingTask={isCreatingTask} editTitle={editTitle} setEditTitle={setEditTitle} handleSaveEdit={handleSaveEdit} setEditType={setEditType} editType={editType} editDueDate={editDueDate} setEditDueDate={setEditDueDate} editStartTime={editStartTime} setEditStartTime={setEditStartTime} editDurationMin={editDurationMin} setEditDurationMin={setEditDurationMin} editStatus={editStatus} setEditStatus={setEditStatus} setEditUrgency={setEditUrgency} editUrgency={editUrgency} setEditIsFrog={setEditIsFrog} editIsFrog={editIsFrog} handleDeleteFromEdit={handleDeleteFromEdit} savingEdit={savingEdit} editAlertMin={editAlertMin} setEditAlertMin={setEditAlertMin} />}
+      {<EditTaskModal editingTask={editingTask} closeEditModal={closeEditModal} isCreatingTask={isCreatingTask} editTitle={editTitle} setEditTitle={setEditTitle} handleSaveEdit={handleSaveEdit} setEditType={setEditType} editType={editType} editDueDate={editDueDate} setEditDueDate={setEditDueDate} editStartTime={editStartTime} setEditStartTime={setEditStartTime} editDurationMin={editDurationMin} setEditDurationMin={setEditDurationMin} editStatus={editStatus} setEditStatus={setEditStatus} setEditUrgency={setEditUrgency} editUrgency={editUrgency} setEditIsFrog={setEditIsFrog} editIsFrog={editIsFrog} handleDeleteFromEdit={handleDeleteFromEdit} savingEdit={savingEdit} editAlertMin={editAlertMin} setEditAlertMin={setEditAlertMin} editLink={editLink} setEditLink={setEditLink} />}
 
       {/* Habit form modal */}
       {<HabitModal showHabitModal={showHabitModal} setShowHabitModal={setShowHabitModal} setEditingHabit={setEditingHabit} editingHabit={editingHabit} habitDraft={habitDraft} setHabitDraft={setHabitDraft} deleteHabit={deleteHabit} saveHabit={saveHabit} />}

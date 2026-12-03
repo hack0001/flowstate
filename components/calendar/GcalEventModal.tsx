@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { Modal } from '@/components/ui'
 import { C } from '@/lib/theme'
+import { LinkRow } from '@/components/calendar/LinkRow'
 import { GEvent, GCAL_COLOR, minutesToHHMM, hhmmToMinutes } from '@/lib/calendarUtils'
 
 // Edit / delete one of your Google Calendar events from inside FlowState.
@@ -40,6 +41,8 @@ export function GcalEventModal({ event, onSave, onDelete, onImport, onClose }: {
 
       <p style={label}>Date</p>
       <input type="date" value={date} onChange={e => setDate(e.target.value)} style={field} />
+
+      {event.joinLink && <LinkRow value={event.joinLink} label="Meeting link" />}
 
       {!event.allDay && (
         <div style={{ display: 'flex', gap: '0.6rem' }}>

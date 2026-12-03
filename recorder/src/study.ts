@@ -1977,6 +1977,188 @@ function fillLines(F: Map<string, { n: number; within: number[]; after: number[]
   return L
 }
 
+// ---- signal and noise, the electrical engineer's way of measuring a wobbling line, on the last 10 minutes at 5-second steps.
+type NoiseSeries = { band: string; pb: Float64Array; pl: Float64Array; sb: Float64Array; sl: Float64Array; lt: Float64Array }
+function noiseLines(NS: NoiseSeries[]): string[] {
+  const L = ['', '### Signal and noise (the engineer\'s view of volatility)', '',
+    'An engineer sees a wobbling line as a slow **signal** (where the price is really going) with fast **noise** on top (wobble that goes back and forth). The noise is what resting entry and exit orders can harvest without predicting direction; the signal is what runs you over. These tests use the last 10 minutes before the off, where the recorder saves every 5 seconds, on the real midpoint (always a real ladder price) and, for comparison, the last traded price. Top six runners 30 minutes out.', '']
+  if (NS.length < 50) { L.push(`Only ${NS.length} runners with 5-second data so far.`); return L }
+  const mid = (s: NoiseSeries, i: number) => Number.isNaN(s.pb[i]) ? NaN : tickIndex(ladderMid(s.pb[i], s.pl[i]))
+  const ltpT = (s: NoiseSeries, i: number) => Number.isNaN(s.lt[i]) || s.lt[i] <= 1 ? NaN : tickIndex(s.lt[i])
+  const lags = [1, 2, 6, 12, 24, 60]                                                   // in 5-second steps: 5s, 10s, 30s, 1 min, 2 min, 5 min
+  const lagName = (k: number) => k * 5 < 60 ? `${k * 5} seconds` : `${k * 5 / 60} min`
+  // V(h): average squared move over h, in ticks², by price band; for a pure random walk V(h) grows in proportion to h
+  const V = (sel: NoiseSeries[], f: (s: NoiseSeries, i: number) => number) => lags.map(k => { let q = 0, n = 0; for (const s of sel) for (let i = 0; i + k <= 120; i++) { const d = f(s, i + k) - f(s, i); if (!Number.isNaN(d)) { q += d * d; n++ } } return n ? q / n : NaN })
+  // fit V(h) = h·q + 2r: q = the signal's variance per 5 seconds, r = the noise's variance (the local-level model a Kalman filter uses)
+  const fit = (v: number[]) => { const xs = lags, mx = avg(xs), my = avg(v); let sxy = 0, sxx = 0; xs.forEach((x, i) => { sxy += (x - mx) * (v[i] - my); sxx += (x - mx) ** 2 }); const q = Math.max(1e-6, sxy / sxx), r = Math.max(0, (my - q * mx) / 2); return { q, r } }
+  const pc = (a: number, b: number) => b ? `${Math.round(a / b * 100)}%` : '–'
+
+  // 1. frequency analysis: how much movement at each timescale
+  const vm = V(NS, mid), vl = V(NS, ltpT)
+  let revM = 0, nzM = 0, revL = 0, nzL = 0
+  for (const s of NS) for (let i = 1; i < 120; i++) for (const [f, k] of [[mid, 'm'], [ltpT, 'l']] as const) { const d1 = f(s, i) - f(s, i - 1), d2 = f(s, i + 1) - f(s, i); if (Number.isNaN(d1) || Number.isNaN(d2) || !d1) continue; if (k === 'm') { nzM++; if (d2 && Math.sign(d2) !== Math.sign(d1)) revM++ } else { nzL++; if (d2 && Math.sign(d2) !== Math.sign(d1)) revL++ } }
+  L.push('**1. Frequency analysis: how much movement at each timescale.** For a price that just wanders (a random walk), the typical squared move grows in step with time: twice the time, twice the squared move. The ratio below compares each timescale with 5 seconds scaled up. **Under 1** means the fast moves partly cancel out: noise that comes back, which offering can harvest. **Over 1** means moves build on each other: trends, which run resting orders over. **About 1**: just wandering.', '',
+    table(['Over', 'Squared move, midpoint (ticks²)', 'Ratio to 5 seconds scaled up: midpoint', 'Squared move, last traded', 'Ratio: last traded'],
+      lags.map((k, i) => [lagName(k), vm[i].toFixed(2), (vm[i] / (k * vm[0])).toFixed(2), vl[i].toFixed(2), (vl[i] / (k * vl[0])).toFixed(2)])), '',
+    `5-second moves reversed by the next 5 seconds: midpoint ${pc(revM, nzM)} of ${nzM.toLocaleString('en-GB')} moves, last traded ${pc(revL, nzL)}. Well over a third reversing straight away is the sign of noise (on the last traded price, much of it is trades landing on the back side, then the lay side).`, '')
+
+  // 2. RMS: how big the noise and the signal are, by price band (the local-level fit)
+  const bands = ['under 3', '3 to 6', '6 to 15', '15+']
+  const params = new Map<string, { q: number; r: number }>()
+  const rows2: (string | number)[][] = []
+  for (const b of bands) {
+    const sel = NS.filter(s => s.band === b)
+    if (sel.length < 20) continue
+    const pr = fit(V(sel, mid)); params.set(b, pr)
+    const gain = (() => { let P = pr.r || 1; for (let i = 0; i < 200; i++) { const pp = P + pr.q; P = (1 - pp / (pp + pr.r)) * pp } const pp = P + pr.q; return pp / (pp + pr.r) })()
+    rows2.push([`Priced ${b}`, sel.length.toLocaleString('en-GB'), Math.sqrt(pr.r).toFixed(2), Math.sqrt(pr.q * 12).toFixed(2), (Math.sqrt(pr.r) / Math.sqrt(pr.q * 12)).toFixed(2), pr.r > 0 ? gain.toFixed(2) : '1.00'])
+  }
+  L.push('**2. RMS: how big the noise and the signal are.** RMS (root mean square) is how engineers measure the size of a wobble whatever its direction. Splitting each runner\'s moves into a wandering signal plus short-lived noise (the model a Kalman filter uses), by price band. **Noise RMS** is the typical size of the back-and-forth in ticks: roughly how far from the true price your resting orders need to be to get hit by noise alone. **Signal per minute** is how far the true price typically travels in a minute. Noise bigger than a minute\'s signal means there\'s back-and-forth to harvest before the trend moves the market away. **Filter gain** is how much a Kalman filter trusts each new price (1 = completely, so no noise to remove; near 0 = mostly noise).', '',
+    rows2.length ? table(['Price band (10 min out)', 'Runners', 'Noise RMS (ticks)', 'Signal per minute (ticks)', 'Noise ÷ signal', 'Filter gain'], rows2) : 'Not enough runners per band yet.', '')
+
+  // 3. filters: does the price come back to its filtered value? (moving average, and the fitted Kalman filter)
+  const ema = (s: NoiseSeries) => { const a = 1 - Math.exp(-5 / 60); const out = new Float64Array(121).fill(NaN); let e = NaN; for (let i = 0; i <= 120; i++) { const y = mid(s, i); if (Number.isNaN(y)) { out[i] = e; continue } e = Number.isNaN(e) ? y : e + a * (y - e); out[i] = e } return out }
+  const kal = (s: NoiseSeries) => { const pr = params.get(s.band); const out = new Float64Array(121).fill(NaN); if (!pr) return out; let m = NaN, P = 0; for (let i = 0; i <= 120; i++) { const y = mid(s, i); if (Number.isNaN(m)) { if (!Number.isNaN(y)) { m = y; P = pr.r || 1 } out[i] = m; continue } P += pr.q; if (!Number.isNaN(y)) { const K = P / (P + pr.r); m += K * (y - m); P *= 1 - K } out[i] = m } return out }
+  const filt = NS.map(s => ({ s, e: ema(s), k: kal(s) }))
+  const rows3: (string | number)[][] = []
+  for (const [name, key] of [['1-minute moving average', 'e'], ['Kalman filter (fitted above)', 'k']] as const) for (const [lab, lo, hi] of [['2+ ticks shorter than the filter', -99, -1.5], ['1 tick shorter', -1.5, -0.5], ['on the filter', -0.5, 0.5], ['1 tick bigger', 0.5, 1.5], ['2+ ticks bigger than the filter', 1.5, 99]] as const) {
+    const fut: number[] = []; let back = 0
+    for (const { s, e, k } of filt) { const f = key === 'e' ? e : k; for (let i = 12; i + 6 <= 120; i += 3) { const y = mid(s, i), y6 = mid(s, i + 6); if (Number.isNaN(y) || Number.isNaN(y6) || Number.isNaN(f[i])) continue; const dev = y - f[i]; if (dev < lo || dev >= hi) continue; const mv = y6 - y; fut.push(mv); if (dev && Math.sign(mv) === -Math.sign(dev)) back++ } }
+    if (fut.length) rows3.push([`${name}: price ${lab}`, fut.length.toLocaleString('en-GB'), sgn1(avg(fut), 2), lab === 'on the filter' ? '–' : pc(back, fut.length)])
+  }
+  L.push('**3. Filters: does the price come back to the filtered value?** A filter estimates the true price by smoothing out the noise. If the price is shorter or bigger than its filtered value, does it come back over the next 30 seconds? Moves are in ticks, + meaning the odds got bigger. If noise is real, prices bigger than the filter should shorten (a minus move) and prices shorter than it should drift (a plus move).', '',
+    table(['Filter: where the price was', 'Checks', 'Average move next 30 s (ticks)', 'Moved back towards the filter'], rows3), '')
+
+  // 4. the noise band: offer at the edges, exit at the filtered price
+  const rows4: (string | number)[][] = []
+  const backRet = (inP: number, outP: number) => { const g = inP / outP - 1; return g > 0 ? g * (1 - C) : g }
+  const layRet = (inP: number, outP: number) => { const g = 1 - inP / outP; return g > 0 ? g * (1 - C) : g }
+  for (const k of [1, 1.5, 2]) for (const wait of [12, 24]) {
+    const res = { through: [] as number[], estimate: [] as number[] }, tried = { through: 0, estimate: 0 }
+    for (const { s, k: kf } of filt) {
+      const pr = params.get(s.band); if (!pr) continue
+      const nsd = Math.sqrt(pr.r)
+      for (let i = 12; i + 6 <= 120; i += 6) {
+        if (Number.isNaN(kf[i]) || Number.isNaN(s.pb[i])) continue
+        const bI = tickIndex(s.pb[i]), lI = tickIndex(s.pl[i])
+        const upI = Math.max(lI, Math.round(kf[i] + k * nsd)), dnI = Math.min(bI, Math.round(kf[i] - k * nsd)), mI = Math.round(kf[i])
+        if (upI <= mI || dnI >= mI) continue
+        const up = priceAtIndex(upI), dn = priceAtIndex(dnI), mp = priceAtIndex(mI)
+        for (const model of ['through', 'estimate'] as const) {
+          // queue ahead: known only at the best price on each side (inside the spread: nobody)
+          const aheadB = upI === lI ? s.sl[i] : upI < lI ? 0 : null, aheadL = dnI === bI ? s.sb[i] : dnI > bI ? 0 : null
+          tried[model]++
+          let side: 'back' | 'lay' | null = null, inAt = -1, cB = 0, cL = 0
+          for (let j = i + 1; j <= Math.min(120, i + wait); j++) {
+            if (Number.isNaN(s.pb[j])) continue
+            if (model === 'estimate') {
+              if (s.lt[j] === up && s.pl[j - 1] === up && s.pl[j] === up && s.sl[j - 1] > s.sl[j]) cB += s.sl[j - 1] - s.sl[j]
+              if (s.lt[j] === dn && s.pb[j - 1] === dn && s.pb[j] === dn && s.sb[j - 1] > s.sb[j]) cL += s.sb[j - 1] - s.sb[j]
+            }
+            if (s.pb[j] >= up || (model === 'estimate' && aheadB !== null && cB >= aheadB + 2)) { side = 'back'; inAt = j; break }
+            if (s.pl[j] <= dn || (model === 'estimate' && aheadL !== null && cL >= aheadL + 2)) { side = 'lay'; inAt = j; break }
+          }
+          if (!side) continue
+          // exit offered at the filtered price; taken at the end of the wait or at the off
+          let ret: number | null = null
+          for (let j = inAt + 1; j <= 120; j++) {
+            if (Number.isNaN(s.pb[j])) continue
+            if (side === 'back' ? s.pl[j] <= mp : s.pb[j] >= mp) { ret = side === 'back' ? backRet(up, mp) : layRet(dn, mp); break }
+            if (j >= inAt + wait || j === 120) { ret = side === 'back' ? backRet(up, s.pl[j]) : layRet(dn, s.pb[j]); break }
+          }
+          if (ret !== null) res[model].push(ret)
+        }
+      }
+    }
+    const rr = (xs: number[]) => xs.length ? `${pct(avg(xs), 2)}${xs.length > 2 ? ` (p ${pfmt(pOf(tStat(xs)))})` : ''}` : '–'
+    rows4.push([`${k} × noise RMS from the filter, wait ${wait * 5 / 60} min`, pc(res.through.length, tried.through), rr(res.through), pc(res.estimate.length, tried.estimate), rr(res.estimate)])
+  }
+  L.push('**4. Peak-to-peak: trading the noise band.** Every 30 seconds, rest an offer to back at the top of the noise band (the filtered price plus 1, 1.5 or 2 times the noise RMS, never inside the spread) and an offer to lay at the bottom. Whichever fills first, cancel the other and offer the exit at the filtered price; take the price on offer if it hasn\'t filled by the end of the wait, or at the off. Fills judged two ways: through (the price moved past your order: cautious) and estimate (as in the other offering tests; only possible when your order sits at the best price on its side, where the queue is known). Returns per £1 after commission, per filled trade.', '',
+    table(['Band and wait', 'Through: filled', 'Through: return', 'Estimate: filled', 'Estimate: return'], rows4), '')
+  L.push('How to read it: noise worth trading shows up as ratios under 1 in test 1, noise bigger than the signal in test 2, prices coming back to the filter in test 3, and a positive return in test 4. If test 1 shows ratios at or above 1, there\'s nothing to harvest at these timescales on the free key\'s data.', '')
+  return L
+}
+
+// ---- the random-order experiment: one row per imaginary order
+type LabRow = { day: string; model: 'through' | 'estimate'; ret: number | null; how: string; side: 'back' | 'lay'; offset: number; exitT: number; waitIn: number; waitOut: number
+  stop: number; T: number; price: number; rank: number; spread: number; moved: number; ahead: number | null; mine: number; theirs: number }
+// Every order's settings and market state become yes/no features; a ridge regression learns the return of a filled
+// trade from the earlier days and is judged on the later days, which it never saw.
+function labFeatures(r: LabRow): [string, boolean][] {
+  const imb = r.mine + r.theirs > 0 ? r.mine / (r.mine + r.theirs) : 0.5
+  return [
+    ['Back first', r.side === 'back'], ['Lay first', r.side === 'lay'],
+    ['Entry inside the spread', r.offset === -1], ['Entry joins the queue', r.offset === 0], ['Entry 1 tick behind', r.offset === 1], ['Entry 2 ticks behind', r.offset === 2],
+    ['Exit 1 tick away', r.exitT === 1], ['Exit 2 ticks away', r.exitT === 2], ['Exit 3 ticks away', r.exitT === 3], ['Exit 4 ticks away', r.exitT === 4],
+    ['Exit waits 1 to 2 min', r.waitOut <= 2], ['Exit waits 3 to 5 min', r.waitOut > 2 && r.waitOut <= 5], ['Exit waits 10 min', r.waitOut === 10],
+    ['No stop', r.stop === 0], ['Stop at 2 ticks', r.stop === 2], ['Stop at 3 ticks', r.stop === 3],
+    ['60 to 30 min out', r.T > 30], ['30 to 10 min out', r.T > 10 && r.T <= 30], ['Last 10 min', r.T <= 10],
+    ['Priced under 3', r.price < 3], ['Priced 3 to 6', r.price >= 3 && r.price < 6], ['Priced 6 to 15', r.price >= 6 && r.price < 15], ['Priced 15+', r.price >= 15],
+    ['Favourite', r.rank === 0], ['2nd or 3rd in the betting', r.rank === 1 || r.rank === 2], ['4th to 8th', r.rank >= 3],
+    ['Spread 1 tick', r.spread === 1], ['Spread 2+ ticks', r.spread >= 2],
+    ['Quiet (0 to 2 ticks in 10 min)', r.moved <= 2], ['Normal (3 to 6)', r.moved > 2 && r.moved <= 6], ['Busy (7+)', r.moved > 6],
+    ['More money queued on your side', imb > 0.6], ['Balanced queues', imb >= 0.4 && imb <= 0.6], ['More money on the other side', imb < 0.4],
+    ['Queue ahead under £50', (r.ahead ?? 1e9) < 50], ['Queue ahead £50 to £500', (r.ahead ?? -1) >= 50 && (r.ahead ?? -1) < 500], ['Queue ahead £500+', (r.ahead ?? -1) >= 500],
+  ]
+}
+function ridgeFit(X: number[][], y: number[], lam: number): number[] {
+  const k = X[0].length, A = Array.from({ length: k }, () => new Array(k).fill(0)), b = new Array(k).fill(0)
+  for (let i = 0; i < X.length; i++) { const x = X[i]; for (let a = 0; a < k; a++) { if (!x[a]) continue; b[a] += x[a] * y[i]; for (let c = 0; c < k; c++) if (x[c]) A[a][c] += x[a] * x[c] } }
+  for (let a = 1; a < k; a++) A[a][a] += lam                                         // no penalty on the intercept
+  for (let c = 0; c < k; c++) {                                                       // Gaussian elimination with partial pivoting
+    let piv = c; for (let r = c + 1; r < k; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r
+    ;[A[c], A[piv]] = [A[piv], A[c]]; [b[c], b[piv]] = [b[piv], b[c]]
+    if (Math.abs(A[c][c]) < 1e-12) continue
+    for (let r = 0; r < k; r++) if (r !== c) { const f = A[r][c] / A[c][c]; if (!f) continue; for (let q = c; q < k; q++) A[r][q] -= f * A[c][q]; b[r] -= f * b[c] }
+  }
+  return b.map((v, i) => Math.abs(A[i][i]) > 1e-12 ? v / A[i][i] : 0)
+}
+function labLines(LAB: LabRow[]): string[] {
+  const L = ['', '### The random-order experiment', '',
+    'Instead of guessing which trades might work, the scout places imaginary orders at random and lets the results decide. Every race gets 40 orders with every setting picked at random: which of the top eight runners, when (60 to 2 minutes out), back first or lay first, where the entry rests (inside the spread, joining the queue, or one or two ticks behind it), how far away the exit rests (1 to 4 ticks), how long each waits, and a stop or none. It never takes a price to get in; the exit is offered too and only taken at the end of its wait, on a stop or at the off. Fills are judged two ways: **through** (the price moved past your order: cautious) and **estimate** (money waiting at your price that vanished while trades were there covered the queue ahead of you). Returns per £1 after commission.', '']
+  if (LAB.length < 500) { L.push(`Only ${LAB.length} orders so far.`); return L }
+  const days = [...new Set(LAB.map(r => r.day))].sort()
+  const cut = days[Math.floor(days.length * 2 / 3)]
+  L.push(`${LAB.filter(r => r.model === 'through').length.toLocaleString('en-GB')} orders over ${days.length} race days. The model learns from days before ${cut} and is judged on ${cut} onwards, which it never saw.`, '')
+  const pc = (a: number, b: number) => b ? `${Math.round(a / b * 100)}%` : '–'
+  const rr = (xs: number[]) => xs.length ? `${pct(avg(xs), 2)}${xs.length > 2 ? ` (p ${pfmt(pOf(tStat(xs)))})` : ''}` : '–'
+  for (const model of ['estimate', 'through'] as const) {
+    const rows = LAB.filter(r => r.model === model)
+    if (rows.length < 300) continue
+    const filled = rows.filter(r => r.ret !== null)
+    const hows = ['exit filled', 'closed at the price', 'stopped']
+    L.push(`**Fills judged by ${model === 'estimate' ? 'estimate' : 'through (cautious)'}.** ${rows.length.toLocaleString('en-GB')} orders; the entry filled on ${pc(filled.length, rows.length)}. Of the filled ones: ${hows.map(hw => `${hw} ${pc(filled.filter(r => r.how === hw).length, filled.length)} (average ${filled.some(r => r.how === hw) ? pct(avg(filled.filter(r => r.how === hw).map(r => r.ret!)), 2) : '–'})`).join(', ')}. Average over every filled trade: ${rr(filled.map(r => r.ret!))}.`, '')
+    // one setting at a time: earlier days and later days
+    const names = labFeatures(rows[0]).map(f => f[0])
+    const tr = filled.filter(r => r.day < cut), te = filled.filter(r => r.day >= cut)
+    const one: (string | number)[][] = []
+    names.forEach((nm, i) => {
+      const a = tr.filter(r => labFeatures(r)[i][1]).map(r => r.ret!), b = te.filter(r => labFeatures(r)[i][1]).map(r => r.ret!)
+      const all = rows.filter(r => labFeatures(r)[i][1])
+      if (a.length + b.length < 30) return
+      one.push([nm, pc(all.filter(r => r.ret !== null).length, all.length), a.length.toLocaleString('en-GB'), rr(a), b.length.toLocaleString('en-GB'), rr(b)])
+    })
+    L.push('One setting at a time (every filled trade with that setting, whatever the others were):', '',
+      table(['Setting', 'Entry filled', 'Earlier days: trades', 'Return', 'Later days: trades', 'Return'], one), '')
+    // the model: all settings together, learned on the earlier days, ranked on the later days
+    if (tr.length >= 300 && te.length >= 100) {
+      const X = (r: LabRow) => [1, ...labFeatures(r).map(f => f[1] ? 1 : 0)]
+      const w = ridgeFit(tr.map(X), tr.map(r => Math.max(-1, Math.min(1, r.ret!))), 20)
+      const pred = (r: LabRow) => X(r).reduce((q, x, i) => q + x * w[i], 0)
+      const sorted = te.map(r => ({ r, p: pred(r) })).sort((a, b) => b.p - a.p)
+      const q = Math.max(1, Math.floor(sorted.length / 5))
+      const qrows: (string | number)[][] = []
+      for (let k = 0; k < 5; k++) { const sl = sorted.slice(k * q, k === 4 ? sorted.length : (k + 1) * q); qrows.push([['Top fifth (model likes most)', '2nd fifth', 'Middle fifth', '4th fifth', 'Bottom fifth'][k], sl.length.toLocaleString('en-GB'), pct(avg(sl.map(x => x.p)), 2), rr(sl.map(x => x.r.ret!))]) }
+      L.push('**All settings together.** A model (ridge regression) learns the return of a filled trade from every setting and market condition at once, on the earlier days only. Then the later days\' trades are ranked by what it predicts. If it has found something real, the top fifth should make money on days it never saw; if every fifth looks the same, the settings don\'t matter and there\'s no edge to find here.', '',
+        table(['Later days, ranked by the model', 'Trades', 'Model predicted', 'Actually returned'], qrows), '')
+      const top = names.map((nm, i) => ({ nm, w: w[i + 1] })).sort((a, b) => b.w - a.w)
+      L.push(`What the model leans on (change in expected return, in points, against the average): most helpful ${top.slice(0, 5).map(t => `${t.nm} ${sgn1(t.w * 100, 2)}`).join(', ')}; most harmful ${top.slice(-5).reverse().map(t => `${t.nm} ${sgn1(t.w * 100, 2)}`).join(', ')}.`, '')
+    }
+  }
+  L.push('Treat this as a search, not a result: a setting that pays on the later days is a candidate, to be confirmed on new recordings (and, if you choose, with real orders at minimum stakes) before any money goes on it.', '')
+  return L
+}
+
 // Quoting both sides of a one-tick spread, by time and by how much the price moved in the previous 10 minutes.
 function quotingLines(Q: Map<string, { quotes: number; both: number; one: number; oneRet: number[]; perQuote: number[] }>, qTraded: number): string[] {
   const L = ['', '### Offering prices on both sides (market making)', '',
@@ -2343,6 +2525,10 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
   const Q = new Map<string, { quotes: number; both: number; one: number; oneRet: number[]; perQuote: number[] }>()
   const qCell = (k: string) => { let c = Q.get(k); if (!c) Q.set(k, c = { quotes: 0, both: 0, one: 0, oneRet: [], perQuote: [] }); return c }
   let qTraded = 0
+  // signal and noise: each top-six runner's last 10 minutes on a 5-second grid (see noiseLines)
+  const NS: NoiseSeries[] = []
+  // the random-order experiment: thousands of offers with every setting chosen at random (see labLines)
+  const LAB: LabRow[] = []
   // the chance of a resting order filling, by when, how busy, where it sits and how fills are judged
   const F = new Map<string, { n: number; within: number[]; after: number[]; missed: number[] }>()
   const fCell = (k: string) => { let c = F.get(k); if (!c) F.set(k, c = { n: 0, within: [0, 0, 0, 0], after: [], missed: [] }); return c }
@@ -2644,6 +2830,89 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
             }
           }
         }
+        // ---- signal and noise: the last 10 minutes of each top-six runner on a 5-second grid (121 points, 600s to 0s
+        // before the off), carrying the last snapshot forward. Best back and lay with the money at each, and the last trade.
+        for (const id of qids) {
+          const g = { pb: new Float64Array(121).fill(NaN), pl: new Float64Array(121).fill(NaN), sb: new Float64Array(121).fill(NaN), sl: new Float64Array(121).fill(NaN), lt: new Float64Array(121).fill(NaN) }
+          let j = 0, cur: RecSnap['runners'][number] | undefined, seen = 0
+          for (let i = 0; i <= 120; i++) {
+            const tMin = (600 - i * 5) / 60
+            while (j < seq.length && seq[j].min >= tMin - 1e-9) { const r = seq[j].rs.get(id); if (r) { cur = r; if (seq[j].min <= 10.05) seen++ } j++ }
+            if (cur?.[1] && cur[3]) { g.pb[i] = cur[1]; g.pl[i] = cur[3]; g.sb[i] = cur[2]; g.sl[i] = cur[4]; g.lt[i] = cur[5] ?? NaN }
+          }
+          const p10 = g.pb[0]
+          if (seen >= 60 && p10 > 1) NS.push({ ...g, band: p10 < 3 ? 'under 3' : p10 < 6 ? '3 to 6' : p10 < 15 ? '6 to 15' : '15+' })
+        }
+        // ---- the random-order experiment. 40 orders per race, every setting random: which of the top eight runners,
+        // when (60 to 2 minutes out), back first or lay first, where the entry rests (join the queue on your side,
+        // one or two ticks behind it, or inside the spread), how far away the exit rests (1 to 4 ticks), how long
+        // each waits, and whether there's a stop. Never takes a price to get in; the exit is offered too, and only
+        // taken at the end of its wait, on a stop, or at the off. Same random choices every run (seeded by race).
+        {
+          let h = 2166136261; for (const ch of m.market_id) h = Math.imul(h ^ ch.charCodeAt(0), 16777619)
+          const rnd = () => { h = (h + 0x6D2B79F5) | 0; let t = Math.imul(h ^ (h >>> 15), 1 | h); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
+          const pick = <T,>(xs: readonly T[]) => xs[Math.floor(rnd() * xs.length)]
+          const top8 = at30q ? [...at30q.entries()].sort((a, b) => a[1].mid - b[1].mid).slice(0, 8).map(([rid]) => rid) : []
+          const firstAt = (T: number) => seq.findIndex(x => x.min <= T)
+          for (let n = 0; n < 40 && top8.length; n++) {
+            const rank = Math.floor(rnd() * top8.length), id = top8[rank]
+            const T = 2 + rnd() * 58
+            const side = pick(['back', 'lay'] as const), offset = pick([-1, 0, 0, 1, 2] as const), exitT = pick([1, 2, 3, 4] as const)
+            const waitIn = pick([1, 2, 3, 5, 10] as const), waitOut = pick([1, 2, 3, 5, 10] as const), stop = pick([0, 2, 3] as const)
+            const i0 = firstAt(T)
+            if (i0 < 0 || seq[i0].min < T - 1) continue
+            const r0 = seq[i0].rs.get(id)
+            const PB = r0?.[1], PL = r0?.[3]
+            if (!r0 || !PB || !PL || PB < 1.2 || PL > 50) continue
+            const spread = ticksBetween(PB, PL)
+            if (offset === -1 && spread < 2) continue
+            // entry price: a back offer rests with the backers (at the best lay price or bigger), a lay offer with the layers
+            const P = side === 'back' ? priceAtIndex(tickIndex(PL) + offset) : priceAtIndex(tickIndex(PB) - offset)
+            const X = side === 'back' ? priceAtIndex(tickIndex(P) - exitT) : priceAtIndex(tickIndex(P) + exitT)   // exit: lay lower / back higher
+            if (!(P > 1.01) || !(X > 1.01)) continue
+            const exitSide = side === 'back' ? 'lay' : 'back'
+            // the market at the start: movement over the last 10 minutes, money on each side at the top, queue ahead of you
+            let moved = 0
+            for (let j = Math.ceil(T); j < Math.ceil(T) + 10; j++) { const a1 = byMin.get(j + 1)?.get(id)?.mid, a2 = byMin.get(j)?.get(id)?.mid; if (a1 && a2) moved += Math.abs(tickIndex(a2) - tickIndex(a1)) }
+            const ahead0 = offset === -1 ? 0 : sizeAt(r0, side, P)
+            const mine = side === 'back' ? r0[4] : r0[2], theirs = side === 'back' ? r0[2] : r0[4]   // money queued on your side vs the other side
+            const filledThru = (r: RecSnap['runners'][number], s: 'back' | 'lay', price: number) => s === 'back' ? (r[1] ?? 0) >= price : !!r[3] && r[3] <= price
+            for (const model of ['through', 'estimate'] as const) {
+              if (model === 'estimate' && ahead0 === null) continue
+              // wait for the entry
+              let cum = 0, prev = r0, inIdx = -1
+              for (let j = i0 + 1; j < seq.length && seq[j].min >= Math.max(0, T - waitIn); j++) {
+                const r = seq[j].rs.get(id); if (!r) continue
+                if (model === 'estimate') cum += matchedEst(prev, r, side, P)
+                prev = r
+                if (filledThru(r, side, P) || (model === 'estimate' && cum >= ahead0! + 2)) { inIdx = j; break }
+              }
+              let ret: number | null = null, how = 'no fill'
+              if (inIdx >= 0) {
+                const rIn = seq[inIdx].rs.get(id)!
+                const better = side === 'back' ? X < (rIn[1] ?? 0) : X > (rIn[3] ?? Infinity)   // exit inside the spread: nobody ahead
+                const aheadX = better ? 0 : sizeAt(rIn, exitSide, X)
+                let cumX = 0, prevX = rIn
+                const tIn = seq[inIdx].min
+                for (let j = inIdx + 1; j < seq.length; j++) {
+                  const r = seq[j].rs.get(id); if (!r) continue
+                  const atOff = seq[j].min <= 0.05, timeUp = seq[j].min <= tIn - waitOut
+                  if (model === 'estimate') cumX += matchedEst(prevX, r, exitSide, X)
+                  prevX = r
+                  if (filledThru(r, exitSide, X) || (model === 'estimate' && aheadX !== null && cumX >= aheadX + 2)) { ret = side === 'back' ? backRet(P, X) : layRet(P, X); how = 'exit filled'; break }
+                  const mt = r[1] && r[3] ? tickIndex(ladderMid(r[1], r[3])) : null
+                  const against = mt === null ? 0 : side === 'back' ? mt - tickIndex(P) : tickIndex(P) - mt
+                  if ((stop && against >= stop) || timeUp || atOff) {
+                    const out = side === 'back' ? r[3] : r[1]
+                    if (out) { ret = side === 'back' ? backRet(P, out) : layRet(P, out); how = stop && against >= stop ? 'stopped' : 'closed at the price' }
+                    break
+                  }
+                }
+              }
+              LAB.push({ day: m.start_at.slice(0, 10), model, ret, how, side, offset, exitT, waitIn, waitOut, stop, T, price: P, rank, spread, moved, ahead: ahead0, mine, theirs })
+            }
+          }
+        }
       }
       // ---- volatility and option checks on real prices: top six runners 30 minutes out, minute by minute
       {
@@ -2766,6 +3035,8 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
   L.push(...recordedVolatilityLines(V))
   L.push(...quotingLines(Q, qTraded))
   L.push(...fillLines(F))
+  L.push(...noiseLines(NS))
+  L.push(...labLines(LAB))
   const groups = ['Shortened 5%+ in the last 5 min', 'Steady', 'Drifted 5%+ in the last 5 min']
   L.push('**Market support in the last 5 minutes** (back at Betfair SP):', '', table(['Group', 'Runners', 'Won', 'Return at SP', 'p'], groups.map(g => {
     const xs = support.filter(x => x.group === g).map(x => x.ret)

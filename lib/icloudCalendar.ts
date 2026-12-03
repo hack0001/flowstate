@@ -1,4 +1,5 @@
 import type { GcalEvent } from '@/lib/googleCalendar'
+import { findMeetingUrl } from '@/lib/links'
 
 // Read-only iCloud sync over CalDAV (events) and CardDAV (contact birthdays).
 // Needs two env vars:  ICLOUD_APPLE_ID  and  ICLOUD_APP_PASSWORD  (an app-specific password from
@@ -133,14 +134,15 @@ function expand(evs: VEvent[], from: string, to: string): GcalEvent[] {
   const emit = (e: VEvent, uid: string, date: string, start: When, durMin: number, allDayDays: number) => {
     if (/CANCELLED/i.test(e.STATUS?.[0]?.v ?? '')) return
     const title = unesc(e.SUMMARY?.[0]?.v ?? '').trim() || '(no title)'
+    const joinLink = findMeetingUrl(e.URL?.[0]?.v, unesc(e.LOCATION?.[0]?.v ?? ''), unesc((e.DESCRIPTION?.[0]?.v ?? '').replace(/\\n/gi, ' ')))
     if (start.min === null) {
-      for (let i = 0; i < allDayDays; i++) { const d = addD(date, i); if (d >= from && d <= to) out.push({ id: `${uid}:${d}`, title, date: d, startMin: null, endMin: null, allDay: true, link: null }) }
+      for (let i = 0; i < allDayDays; i++) { const d = addD(date, i); if (d >= from && d <= to) out.push({ id: `${uid}:${d}`, title, date: d, startMin: null, endMin: null, allDay: true, link: null, joinLink }) }
       return
     }
     const s = toLondon(date, start.min, start.tz)
     if (s.date < from || s.date > to) return
     const end = Math.min(s.min + Math.max(durMin, 15), 24 * 60 - 1)
-    out.push({ id: `${uid}:${s.date}:${s.min}`, title, date: s.date, startMin: s.min, endMin: end, allDay: false, link: null })
+    out.push({ id: `${uid}:${s.date}:${s.min}`, title, date: s.date, startMin: s.min, endMin: end, allDay: false, link: null, joinLink })
   }
 
   for (const e of evs) {

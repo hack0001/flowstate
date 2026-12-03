@@ -2,6 +2,8 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { planOrganise } from '@/lib/organiseDay'
+import { normaliseUrl } from '@/lib/links'
+import { LinkRow } from '@/components/calendar/LinkRow'
 import { supabase } from '@/lib/supabase'
 import { C } from '@/lib/theme'
 import { type Reminder, type ReminderRecurrence, reminderOccursOn } from '@/lib/reminders'
@@ -12,7 +14,7 @@ import { type Task, type HabitBlock, type GEvent, DAY_ABBR, MONTHS, addDays, toD
 
 type Item = {
   key: string; kind: 'task' | 'reminder' | 'habit' | 'gcal' | 'layer'; title: string; color: string
-  start: number | null; end: number | null; allDay: boolean; done?: boolean; sub?: string; block?: boolean
+  start: number | null; end: number | null; allDay: boolean; done?: boolean; sub?: string; block?: boolean; link?: string | null
   task?: Task; gcal?: GEvent
 }
 type LayerInfo = { id: string; name: string; color: string }
@@ -132,7 +134,7 @@ export default function CalPage() {
     const items: Item[] = []
     for (const t of tasks) {
       const s = taskStart(t)
-      items.push({ key: 't' + t.id, kind: 'task', title: t.title, color: t.is_frog ? C.green : C.cyan, start: s, end: s !== null ? s + (t.duration_min ?? TL_DEFAULT_DURATION) : null, allDay: false, done: t.status === 'Done', task: t, sub: t.is_frog ? '🐸 Frog' : (t.task_type ?? undefined) })
+      items.push({ key: 't' + t.id, kind: 'task', title: t.title, color: t.is_frog ? C.green : C.cyan, start: s, end: s !== null ? s + (t.duration_min ?? TL_DEFAULT_DURATION) : null, allDay: false, done: t.status === 'Done', task: t, link: t.link ?? null, sub: t.is_frog ? '🐸 Frog' : (t.task_type ?? undefined) })
     }
     for (const r of reminders) if (reminderOccursOn(r, date)) {
       const s = parseTimeLabel(r.timeLabel)
@@ -142,8 +144,8 @@ export default function CalPage() {
       const s = parseTimeLabel(h.timeLabel)
       items.push({ key: 'h' + h.id, kind: 'habit', title: (h.emoji ? h.emoji + ' ' : '') + h.title, color: h.color || C.purple, start: s, end: s !== null ? s + h.durationMin : null, allDay: false, sub: 'Routine' })
     }
-    for (const g of gcal) items.push({ key: 'g' + g.id, kind: 'gcal', title: g.title, color: GCAL_COLOR, start: g.allDay ? null : g.startMin, end: g.allDay ? null : g.endMin, allDay: g.allDay, gcal: g, sub: 'Google' })
-    for (const g of layerEv) items.push({ key: 'l' + g.id, kind: 'layer', title: g.title, color: g.color ?? layers.find(l => l.id === g.layer)?.color ?? C.sec, start: g.allDay ? null : g.startMin, end: g.allDay ? null : g.endMin, allDay: g.allDay, sub: layers.find(l => l.id === g.layer)?.name })
+    for (const g of gcal) items.push({ key: 'g' + g.id, kind: 'gcal', title: g.title, color: GCAL_COLOR, start: g.allDay ? null : g.startMin, end: g.allDay ? null : g.endMin, allDay: g.allDay, gcal: g, link: g.joinLink ?? null, sub: 'Google' })
+    for (const g of layerEv) items.push({ key: 'l' + g.id, kind: 'layer', title: g.title, color: g.color ?? layers.find(l => l.id === g.layer)?.color ?? C.sec, start: g.allDay ? null : g.startMin, end: g.allDay ? null : g.endMin, allDay: g.allDay, sub: layers.find(l => l.id === g.layer)?.name, link: g.joinLink ?? null })
     for (const i of items) if (i.kind !== 'task' && ticked.includes(date + '|' + i.key)) i.done = true
     const byStart = (a: Item, b: Item) => (a.start ?? 0) - (b.start ?? 0)
     const live = items.filter(i => !i.done)
@@ -195,6 +197,28 @@ export default function CalPage() {
     u.forEach(x => syncTask(x.id, x.start_time ? 'push' : 'remove'))
   }
 
+  // ---- Reorder: move a timed task up/down past its neighbour in the day ----
+  const [reorder, setReorder] = useState(false)
+  async function moveTask(item: Item, dir: -1 | 1) {
+    const idx = timed.findIndex(i => i.key === item.key)
+    const nb = timed[idx + dir]
+    if (!item.task || item.start === null || !nb || nb.start === null) return
+    const snap = (m: number) => Math.round(m / 15) * 15
+    const dMe = Math.max(15, (item.end ?? item.start + 30) - item.start)
+    const updates: { t: Task; start: number }[] = []
+    if (nb.kind === 'task' && nb.task) {
+      const dNb = Math.max(15, (nb.end ?? nb.start + 30) - nb.start)
+      if (dir === -1) { updates.push({ t: item.task, start: nb.start }, { t: nb.task, start: nb.start + dMe }) }       // swap: me first, neighbour straight after
+      else { updates.push({ t: nb.task, start: item.start }, { t: item.task, start: item.start + dNb }) }               // swap: neighbour first, me straight after
+    } else if (dir === -1) updates.push({ t: item.task, start: Math.max(0, snap(nb.start - dMe)) })                    // fixed item above: sit just before it
+    else updates.push({ t: item.task, start: snap(nb.end ?? nb.start + 30) })                                           // fixed item below: sit just after it
+    const startMap = new Map(updates.map(u => [u.t.id, u.start]))
+    setTasks(prev => prev.map(t => startMap.has(t.id) ? { ...t, start_time: minutesToHHMM(Math.min(1439, startMap.get(t.id) as number)), duration_min: t.duration_min ?? TL_DEFAULT_DURATION } : t))
+    await Promise.all(updates.map(u => supabase.from('master_tasks').update({ start_time: minutesToHHMM(Math.min(1439, u.start)), duration_min: u.t.duration_min ?? TL_DEFAULT_DURATION }).eq('id', u.t.id)))
+    updates.forEach(u => syncTask(u.t.id))
+    load()
+  }
+
   // ---- swipe between days ----
   const touch = useRef<{ x: number; y: number } | null>(null)
   const shift = (n: number) => setDate(toDateStr(addDays(parseDate(date), n)))
@@ -214,6 +238,12 @@ export default function CalPage() {
         <span style={{ display: 'block', fontSize: '0.95rem', fontWeight: 650, lineHeight: 1.3, overflowWrap: 'anywhere', textDecoration: i.done ? 'line-through' : 'none', opacity: i.done ? 0.5 : 1 }}>{i.title}</span>
         <span style={{ fontSize: '0.72rem', color: C.muted }}>{[i.sub, i.start !== null && i.end !== null ? fmt(i.start) + '–' + fmt(i.end % 1440) : null].filter(Boolean).join(' · ')}</span>
       </span>
+      {reorder && i.kind === 'task' && i.start !== null && !i.done && (
+        <span style={{ display: 'flex', flexDirection: 'column', gap: 4, alignSelf: 'center', flexShrink: 0 }}>
+          <span role="button" aria-label="Move earlier" onClick={e => { e.stopPropagation(); moveTask(i, -1) }} style={{ width: 34, height: 26, borderRadius: 8, border: '1px solid ' + C.border, display: 'grid', placeItems: 'center', color: C.cyan, fontSize: '0.85rem' }}>▲</span>
+          <span role="button" aria-label="Move later" onClick={e => { e.stopPropagation(); moveTask(i, 1) }} style={{ width: 34, height: 26, borderRadius: 8, border: '1px solid ' + C.border, display: 'grid', placeItems: 'center', color: C.cyan, fontSize: '0.85rem' }}>▼</span>
+        </span>
+      )}
       <span role="button" aria-label={i.done ? 'Undo' : 'Tick off'}
         onClick={e => { e.stopPropagation(); if (i.kind !== 'task' || !i.task) toggleTick(i.key); else if (i.done) patchTask(i.task, { status: 'Not started' }, 'push'); else markDone(i.task) }}
         style={{ alignSelf: 'center', width: 30, height: 30, borderRadius: 15, border: '2px solid ' + C.green + (i.done ? 'ff' : '66'), background: i.done ? C.green + '33' : 'transparent', display: 'grid', placeItems: 'center', color: C.green, flexShrink: 0, fontSize: '0.9rem' }}>{i.done ? '✓' : ''}</span>
@@ -246,9 +276,10 @@ export default function CalPage() {
               )
             })}
           </div>
-          <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.5rem' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.5rem' }}>
             {date !== todayStr && <button onClick={() => setDate(todayStr)} style={btn()}>Today</button>}
             <button onClick={organise} style={btn()}>✨ Organise</button>
+            <button onClick={() => setReorder(v => !v)} style={btn(reorder)}>↕ Reorder</button>
             <button onClick={() => setShowLayers(v => !v)} style={btn(showLayers)}>Calendars</button>
             <a href="/calendar" style={{ ...btn(), textDecoration: 'none', marginLeft: 'auto' }}>Full calendar</a>
           </div>
@@ -350,6 +381,7 @@ function Sheet({ item, date, todayStr, onClose, onSaved, patchTask, syncTask, re
     if (!isNew && item.start !== null && item.end !== null) return Math.max(15, item.end - item.start)
     return TL_DEFAULT_DURATION
   })
+  const [link, setLink] = useState(!isNew ? (item.link ?? '') : '')
   const [busy, setBusy] = useState(false)
 
   const shiftTime = (deltaMin: number) => { const cur = hhmmToMinutes(time) ?? (() => { const n = new Date(); return Math.ceil((n.getHours() * 60 + n.getMinutes()) / 15) * 15 })(); setTime(fmt(Math.min(1439, Math.max(0, cur + deltaMin)))) ; if (day < todayStr) setDay(todayStr) }
@@ -360,13 +392,13 @@ function Sheet({ item, date, todayStr, onClose, onSaved, patchTask, syncTask, re
     setBusy(true)
     const startMin = hhmmToMinutes(time)
     if (isNew) {
-      const { data, error } = await supabase.from('master_tasks').insert({ title: title.trim(), due_date: day, task_type: 'Quick Task', status: 'Not started', start_time: startMin !== null ? time : null, duration_min: startMin !== null ? dur : null }).select().single()
+      const { data, error } = await supabase.from('master_tasks').insert({ title: title.trim(), due_date: day, task_type: 'Quick Task', status: 'Not started', start_time: startMin !== null ? time : null, duration_min: startMin !== null ? dur : null, ...(link.trim() ? { link: normaliseUrl(link) } : {}) }).select().single()
       if (error || !data) { setErr('Could not add: ' + (error?.message ?? 'unknown')); setBusy(false); return }
       if (startMin !== null) syncTask((data as Task).id)
       onSaved(); return
     }
     if (task) {
-      await patchTask(task, { title: title.trim(), due_date: day, start_time: startMin !== null ? time : null, duration_min: startMin !== null ? dur : null }, startMin !== null ? 'push' : 'remove')
+      await patchTask(task, { title: title.trim(), due_date: day, start_time: startMin !== null ? time : null, duration_min: startMin !== null ? dur : null, ...(normaliseUrl(link) !== (task.link ?? '') ? { link: normaliseUrl(link) || null } : {}) }, startMin !== null ? 'push' : 'remove')
       onSaved(); return
     }
     if (g) {
@@ -398,12 +430,14 @@ function Sheet({ item, date, todayStr, onClose, onSaved, patchTask, syncTask, re
           <div>
             <p style={{ fontSize: '1.05rem', fontWeight: 650, overflowWrap: 'anywhere', margin: '0 0 0.4rem' }}>{!isNew && item.title}</p>
             <p style={{ color: C.sec, fontSize: '0.82rem', margin: 0 }}>{!isNew && (item.allDay ? 'All day' : item.start !== null && item.end !== null ? fmt(item.start) + '–' + fmt(item.end % 1440) : '')}{!isNew && item.sub ? ' · ' + item.sub : ''}</p>
+            {link && <LinkRow big value={link} label="Meeting link" />}
             <p style={{ color: C.muted, fontSize: '0.78rem', marginTop: '0.8rem' }}>{!isNew && item.kind === 'layer' ? 'Read-only calendar. Change it in its own app.' : 'Edit repeating items in the full calendar.'}</p>
             {!isNew && (item.kind === 'reminder' || item.kind === 'habit') && <a href="/calendar" style={{ ...btn(), display: 'inline-block', textDecoration: 'none', marginTop: '0.5rem' }}>Open full calendar</a>}
           </div>
         ) : (
           <>
             <input autoFocus={isNew} value={title} onChange={e => setTitle(e.target.value)} placeholder="What needs doing?" style={input} />
+            {(isNew || task) ? <LinkRow big value={link} onChange={setLink} /> : link ? <LinkRow big value={link} label="Meeting link" /> : null}
             <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.6rem' }}>
               <input type="date" value={day} onChange={e => setDay(e.target.value)} style={{ ...input, flex: 1.3 }} />
               {!(g?.allDay) && <input type="time" value={time} onChange={e => setTime(e.target.value)} style={{ ...input, flex: 1 }} />}

@@ -1,3 +1,4 @@
+import { findMeetingUrl } from '@/lib/links'
 import { getImpersonatedAccessToken } from '@/lib/googleDrive'
 
 // Google Calendar sync (server only). Uses the SAME service account +
@@ -18,6 +19,7 @@ export type GcalEvent = {
   id: string; title: string; date: string
   startMin: number | null; endMin: number | null   // null for all-day
   allDay: boolean; link: string | null
+  joinLink?: string | null   // meeting link (Meet / Zoom / Skype ...) found on the event
 }
 
 async function gfetch(path: string, init: RequestInit = {}, retry = true, base = API): Promise<Response> {
@@ -46,7 +48,7 @@ export async function listEvents(from: string, to: string): Promise<GcalEvent[]>
   return fetchEvents('primary', from, to, { skipFlowstate: true })
 }
 
-type PushTask = { id: string; title: string; due_date: string | null; start_time: string | null; duration_min: number | null; google_event_id: string | null; alert_min?: number | null }
+type PushTask = { id: string; title: string; due_date: string | null; start_time: string | null; duration_min: number | null; google_event_id: string | null; alert_min?: number | null; link?: string | null }
 
 /** Create or update the Google event for a timed task. Returns the event id, or null if the task has no time. */
 export async function upsertTaskEvent(t: PushTask): Promise<string | null> {
@@ -58,7 +60,7 @@ export async function upsertTaskEvent(t: PushTask): Promise<string | null> {
     summary: t.title,
     start: { dateTime: `${t.due_date}T${hhmm(startMin)}`, timeZone: CAL_TZ },
     end: { dateTime: `${t.due_date}T${hhmm(endMin)}`, timeZone: CAL_TZ },
-    description: 'Scheduled from FlowState',
+    description: t.link ? 'Scheduled from FlowState\n' + t.link : 'Scheduled from FlowState',
     extendedProperties: { private: { flowstate: '1', taskId: t.id } },
     // Phone alert: per-task setting (null = 10 min before, -1 = none).
     reminders: { useDefault: false, overrides: t.alert_min === -1 ? [] : [{ method: 'popup', minutes: t.alert_min ?? 10 }] },
@@ -140,10 +142,11 @@ async function fetchEvents(calendarId: string, from: string, to: string, opt: { 
     if (opt.skipFlowstate && e.extendedProperties?.private?.flowstate === '1') continue
     if ((e.attendees ?? []).some((a: any) => a.self && a.responseStatus === 'declined')) continue
     const title = e.summary ?? '(no title)'
+    const joinLink = e.hangoutLink ?? (e.conferenceData?.entryPoints ?? []).find((p: any) => p.entryPointType === 'video')?.uri ?? findMeetingUrl(e.location, e.description)
     if (e.start?.date) {
       const end: string = e.end?.date ?? nextDay(e.start.date)
       for (let d = e.start.date as string; d < end; d = nextDay(d)) {
-        if (d >= from && d <= to) out.push({ id: opt.splitIds ? e.id + '@' + d : e.id, title, date: d, startMin: null, endMin: null, allDay: true, link: e.htmlLink ?? null })
+        if (d >= from && d <= to) out.push({ id: opt.splitIds ? e.id + '@' + d : e.id, title, date: d, startMin: null, endMin: null, allDay: true, link: e.htmlLink ?? null, joinLink })
       }
     } else if (e.start?.dateTime) {
       const sd: string = e.start.dateTime, ed: string = e.end?.dateTime ?? sd
@@ -151,7 +154,7 @@ async function fetchEvents(calendarId: string, from: string, to: string, opt: { 
       if (date < from || date > to) continue
       const startMin = mins(sd.slice(11, 16))
       const endMin = ed.slice(0, 10) !== date ? 24 * 60 : Math.max(startMin + 15, mins(ed.slice(11, 16)))
-      out.push({ id: e.id, title, date, startMin, endMin, allDay: false, link: e.htmlLink ?? null })
+      out.push({ id: e.id, title, date, startMin, endMin, allDay: false, link: e.htmlLink ?? null, joinLink })
     }
   }
   return out

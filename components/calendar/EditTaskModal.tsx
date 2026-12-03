@@ -8,6 +8,7 @@ import { generateDailyPlan, getDailyPlanSettings, saveDailyPlanSettings, getDail
 import { type Reminder, type ReminderRecurrence, reminderOccursOn, describeRecurrence } from '@/lib/reminders'
 import { C } from '@/lib/theme'
 import { MONTHS, DAY_ABBR, Task, HoverTip, OrgMove, OverdueMove, HabitBlock, TYPE_LIMITS, getMondayOfWeek, centeredStart, addDays, toDateStr, rescheduleOptions, fmtWeekRange, TL_START_MIN, TL_END_MIN, TL_SNAP_MIN, TL_ZOOM_LEVELS, TL_DEFAULT_ZOOM_IDX, TL_DEFAULT_DURATION, minutesToHHMM, hhmmToMinutes, parseTimeLabel, TLBlock, autoPlaceTasks, buildOrganisePlan } from '@/lib/calendarUtils'
+import { LinkRow } from '@/components/calendar/LinkRow'
 import { AlertSelect } from '@/components/calendar/AlertSelect'
 import { TaskCard } from '@/components/calendar/TaskCard'
 import { TimelineBlock } from '@/components/calendar/TimelineBlock'
@@ -15,7 +16,7 @@ import { TimelineDay } from '@/components/calendar/TimelineDay'
 import { QuickAdd } from '@/components/calendar/QuickAdd'
 
 /* props below are the parent page's state/handlers this modal reads */
-export function EditTaskModal({ editingTask, closeEditModal, isCreatingTask, editTitle, setEditTitle, handleSaveEdit, setEditType, editType, editDueDate, setEditDueDate, editStartTime, setEditStartTime, editDurationMin, setEditDurationMin, editStatus, setEditStatus, setEditUrgency, editUrgency, setEditIsFrog, editIsFrog, handleDeleteFromEdit, savingEdit, editAlertMin, setEditAlertMin }: { editAlertMin: number | null; setEditAlertMin: Dispatch<SetStateAction<number | null>>; editingTask: Task | null; closeEditModal: () => void; isCreatingTask: boolean; editTitle: string; setEditTitle: Dispatch<SetStateAction<string>>; handleSaveEdit: () => Promise<void>; setEditType: Dispatch<SetStateAction<string>>; editType: string; editDueDate: string; setEditDueDate: Dispatch<SetStateAction<string>>; editStartTime: string; setEditStartTime: Dispatch<SetStateAction<string>>; editDurationMin: number; setEditDurationMin: Dispatch<SetStateAction<number>>; editStatus: string; setEditStatus: Dispatch<SetStateAction<string>>; setEditUrgency: Dispatch<SetStateAction<string>>; editUrgency: string; setEditIsFrog: Dispatch<SetStateAction<boolean>>; editIsFrog: boolean; handleDeleteFromEdit: () => Promise<void>; savingEdit: boolean }) {
+export function EditTaskModal({ editingTask, closeEditModal, isCreatingTask, editTitle, setEditTitle, handleSaveEdit, setEditType, editType, editDueDate, setEditDueDate, editStartTime, setEditStartTime, editDurationMin, setEditDurationMin, editStatus, setEditStatus, setEditUrgency, editUrgency, setEditIsFrog, editIsFrog, handleDeleteFromEdit, savingEdit, editAlertMin, setEditAlertMin, editLink, setEditLink }: { editLink: string; setEditLink: Dispatch<SetStateAction<string>>; editAlertMin: number | null; setEditAlertMin: Dispatch<SetStateAction<number | null>>; editingTask: Task | null; closeEditModal: () => void; isCreatingTask: boolean; editTitle: string; setEditTitle: Dispatch<SetStateAction<string>>; handleSaveEdit: () => Promise<void>; setEditType: Dispatch<SetStateAction<string>>; editType: string; editDueDate: string; setEditDueDate: Dispatch<SetStateAction<string>>; editStartTime: string; setEditStartTime: Dispatch<SetStateAction<string>>; editDurationMin: number; setEditDurationMin: Dispatch<SetStateAction<number>>; editStatus: string; setEditStatus: Dispatch<SetStateAction<string>>; setEditUrgency: Dispatch<SetStateAction<string>>; editUrgency: string; setEditIsFrog: Dispatch<SetStateAction<boolean>>; editIsFrog: boolean; handleDeleteFromEdit: () => Promise<void>; savingEdit: boolean }) {
   if (!(editingTask)) return null
   return (
     
@@ -92,6 +93,7 @@ export function EditTaskModal({ editingTask, closeEditModal, isCreatingTask, edi
                 </div>
               </div>
               <AlertSelect value={editAlertMin} onChange={setEditAlertMin} nullLabel="Default (10 minutes before)" />
+              <LinkRow value={editLink} onChange={setEditLink} />
               {!isCreatingTask && (
                 <div>
                   <label style={{ fontSize:'0.65rem', fontWeight:700, color:C.muted, textTransform:'uppercase', letterSpacing:'0.08em', display:'block', marginBottom:'0.3rem' }}>Status</label>
