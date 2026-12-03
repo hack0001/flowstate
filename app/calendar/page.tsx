@@ -48,7 +48,7 @@ function CalendarPageInner() {
   // Centered on today (not Monday-aligned) so today lands mid-row instead of
   // wherever a calendar week happens to put it — e.g. on a Sunday, a
   // Monday-start week would bury today in the last column.
-  const [weekStart, setWeekStart] = useState(() => centeredStart(today, 7))
+  const [weekStart, setWeekStart] = useState(() => addDays(today, -1))   // today is the SECOND column: yesterday first
   // How many day columns to show at once (1-7). Nav buttons step by this
   // amount so "next" always lands on the day right after the visible range.
   const [viewDays, setViewDays] = useState(7)
@@ -770,7 +770,7 @@ function CalendarPageInner() {
 
   function jumpToWeek(day: number) {
     const clicked = new Date(calYear, calMonth, day)
-    setWeekStart(viewDays === 7 ? getMondayOfWeek(clicked) : clicked)
+    setWeekStart(viewDays <= 1 ? clicked : addDays(clicked, -1))
   }
   function isInCurrentWeek(day: number): boolean { return weekDates.includes(toDateStr(new Date(calYear, calMonth, day))) }
 
@@ -1171,7 +1171,7 @@ function CalendarPageInner() {
               )
             })}
           </div>
-          <button onClick={() => { setCalDate(new Date(today.getFullYear(), today.getMonth(), 1)); setWeekStart(centeredStart(today, viewDays)) }}
+          <button onClick={() => { setCalDate(new Date(today.getFullYear(), today.getMonth(), 1)); setWeekStart(viewDays <= 1 ? today : addDays(today, -1)) }}
             style={{ marginTop:'0.75rem', width:'100%', padding:'0.4rem', background:'transparent', border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.sec, cursor:'pointer', fontFamily:'inherit', fontSize:'0.75rem' }}>Today</button>
 
           <div style={{ marginTop:'1.25rem', display:'flex', flexDirection:'column', gap:'0.4rem' }}>
@@ -1309,7 +1309,7 @@ function CalendarPageInner() {
           <div style={{ display:'flex', alignItems:'center', gap:'0.75rem', padding:'0.75rem 1rem', borderBottom:'1px solid '+C.border, flexShrink:0, flexWrap:'wrap' }}>
             <button onClick={() => setWeekStart(w => addDays(w, -viewDays))} title={`Back ${viewDays} day${viewDays===1?'':'s'}`} style={{ flexShrink:0, width:'32px', height:'32px', display:'flex', alignItems:'center', justifyContent:'center', background:C.card, border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.sec, cursor:'pointer' }}><ChevronsLeft size={16} /></button>
             <button onClick={() => setWeekStart(w => addDays(w, -1))} title="Back 1 day" style={{ flexShrink:0, width:'26px', height:'32px', display:'flex', alignItems:'center', justifyContent:'center', background:'transparent', border:'none', color:C.muted, cursor:'pointer' }}><ChevronLeft size={14} /></button>
-            <button onClick={() => setWeekStart(addDays(today, -1))} title="Jump back to today (shown as the second column)"
+            <button onClick={() => setWeekStart(viewDays <= 1 ? today : addDays(today, -1))} title="Jump back to today (shown as the second column)"
               style={{ flexShrink:0, height:'32px', padding:'0 0.8rem', borderRadius:'0.5rem', cursor:'pointer', fontFamily:'inherit', fontSize:'0.75rem', fontWeight:700,
                 background: weekDates.includes(todayStr) ? C.card : C.cyan, border:'1px solid '+(weekDates.includes(todayStr) ? C.border : C.cyan), color: weekDates.includes(todayStr) ? C.sec : '#000' }}>Today</button>
             <span style={{ fontWeight:700, fontSize:'0.9rem', color:C.text, flex:'1 1 auto', minWidth:'8rem', textAlign:'center', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{fmtWeekRange(weekStart, viewDays)}</span>
@@ -1317,7 +1317,7 @@ function CalendarPageInner() {
             <button onClick={() => setWeekStart(w => addDays(w, viewDays))} title={`Forward ${viewDays} day${viewDays===1?'':'s'}`} style={{ flexShrink:0, width:'32px', height:'32px', display:'flex', alignItems:'center', justifyContent:'center', background:C.card, border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.sec, cursor:'pointer' }}><ChevronsRight size={16} /></button>
             <div style={{ flexShrink:0, display:'flex', gap:'2px', background:C.card, border:'1px solid '+C.border, borderRadius:'0.5rem', padding:'2px' }}>
               {[1,2,3,4,5,6,7].map(n => (
-                <button key={n} onClick={() => setViewDays(n)} title={n + ' day' + (n===1?'':'s')} style={{ width:'22px', height:'24px', display:'flex', alignItems:'center', justifyContent:'center', background:viewDays===n?C.cyan:'transparent', border:'none', borderRadius:'0.35rem', color:viewDays===n?'#000':C.sec, cursor:'pointer', fontFamily:'inherit', fontSize:'0.68rem', fontWeight:700 }}>{n}</button>
+                <button key={n} onClick={() => { setViewDays(n); setWeekStart(ws => { const span = Math.max(viewDays, n), t = today.getTime(); return t >= ws.getTime() - 43200000 && t <= addDays(ws, span).getTime() ? (n <= 1 ? today : addDays(today, -1)) : ws }) }} title={n + ' day' + (n===1?'':'s')} style={{ width:'22px', height:'24px', display:'flex', alignItems:'center', justifyContent:'center', background:viewDays===n?C.cyan:'transparent', border:'none', borderRadius:'0.35rem', color:viewDays===n?'#000':C.sec, cursor:'pointer', fontFamily:'inherit', fontSize:'0.68rem', fontWeight:700 }}>{n}</button>
               ))}
             </div>
             <div style={{ flexShrink:0, display:'flex', gap:'2px', background:C.card, border:'1px solid '+C.border, borderRadius:'0.5rem', padding:'2px' }}>
@@ -1550,7 +1550,7 @@ function CalendarPageInner() {
                     {new Date(ym + '-01T12:00:00').toLocaleDateString('en-GB', { month:'long', year:'numeric' })}
                   </p>
                   {list.map(e => (
-                    <button key={e.id} onClick={() => setWeekStart(centeredStart(new Date(e.date + 'T12:00:00'), viewDays))} title="Jump to this day"
+                    <button key={e.id} onClick={() => setWeekStart(viewDays <= 1 ? new Date(e.date + 'T12:00:00') : addDays(new Date(e.date + 'T12:00:00'), -1))} title="Jump to this day"
                       style={{ display:'flex', gap:'0.6rem', width:'100%', textAlign:'left', padding:'0.4rem 0.45rem', marginBottom:'0.15rem', background:'transparent', border:'1px solid transparent', borderRadius:'0.5rem', cursor:'pointer', fontFamily:'inherit' }}>
                       <span style={{ flexShrink:0, width:'3.4rem', fontSize:'0.68rem', fontWeight:700, color:info?.color ?? C.cyan }}>
                         {new Date(e.date + 'T12:00:00').toLocaleDateString('en-GB', { weekday:'short', day:'numeric' })}
