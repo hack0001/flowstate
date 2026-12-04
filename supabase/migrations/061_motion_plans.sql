@@ -53,3 +53,6 @@ alter table motion_shots enable row level security;
 drop policy if exists owner_only on motion_shots;
 create policy owner_only on motion_shots for all to authenticated
   using (public.is_app_owner()) with check (public.is_app_owner());
+
+-- Make the API see the new tables straight away (otherwise: "Could not find the table … in the schema cache").
+notify pgrst, 'reload schema';

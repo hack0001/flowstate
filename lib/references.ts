@@ -40,8 +40,8 @@ export type ReferenceClip = {
 }
 
 function explain(msg: string): string {
-  if (/motion_reference|Could not find the table|does not exist/i.test(msg))
-    return 'Reference Bank tables are missing. Run supabase/migrations/060_motion_references.sql in the Supabase SQL editor.'
+  if (/schema cache|does not exist|PGRST205/i.test(msg))
+    return `Reference Bank tables not found (${msg}). Run supabase/migrations/060_motion_references.sql in the Supabase SQL editor; it ends by refreshing the API.`
   if (/Bucket not found/i.test(msg))
     return 'The motion-references storage bucket is missing. Run supabase/migrations/060_motion_references.sql.'
   if (/maximum allowed size|Payload too large|413/i.test(msg))

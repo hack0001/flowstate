@@ -63,3 +63,6 @@ drop policy if exists motion_references_owner_all on storage.objects;
 create policy motion_references_owner_all on storage.objects for all to authenticated
   using (bucket_id = 'motion-references' and public.is_app_owner())
   with check (bucket_id = 'motion-references' and public.is_app_owner());
+
+-- Make the API see the new tables straight away (otherwise: "Could not find the table … in the schema cache").
+notify pgrst, 'reload schema';

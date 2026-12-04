@@ -53,8 +53,8 @@ export type MotionShot = {
 export type VideoOption = { id: string; title: string; script_url: string | null; format: string | null; pipeline_stage: string | null }
 
 function explain(msg: string): string {
-  if (/motion_plans|motion_shots|Could not find the table|does not exist/i.test(msg))
-    return 'Animation Plans tables are missing. Run supabase/migrations/061_motion_plans.sql in the Supabase SQL editor.'
+  if (/schema cache|does not exist|PGRST205/i.test(msg))
+    return `Animation Plans tables not found (${msg}). Run supabase/migrations/061_motion_plans.sql in the Supabase SQL editor; it ends by refreshing the API. If the SQL editor shows an error, that error is the problem.`
   return msg
 }
 
