@@ -41,15 +41,21 @@ export async function GET(req: NextRequest) {
   const db = createSupabaseServiceClient()
   const lines: string[] = []
 
-  const { data: tasks } = await db.from('master_tasks').select('title,start_time,is_frog')
+  const problems: string[] = []   // anything we could not read is listed at the bottom of the notification instead of vanishing
+  const { data: tasks, error: taskErr } = await db.from('master_tasks').select('title,start_time,is_frog')
     .eq('due_date', today).neq('status', 'Done').neq('archived', true).order('start_time', { ascending: true, nullsFirst: false }).limit(15)
-  const { data: rems } = await db.from('reminders').select('*')
+  if (taskErr) problems.push('tasks: ' + taskErr.message.slice(0, 80))
+  const { data: rems, error: remErr } = await db.from('reminders').select('*')
+  if (remErr) problems.push('reminders: ' + remErr.message.slice(0, 80))
   const todays = (rems ?? []).map(fetchRemindersRow).filter(r => reminderOccursOn(r, today))
   // Google, Liverpool and iCloud are fetched in parallel, each with a time limit, so one slow service can never
   // stop the push from going out (it just leaves that part out).
   type Ev = { title: string; startMin: number | null }
-  const limit = <T,>(p: Promise<T>, fallback: T, ms = 9000): Promise<T> =>
-    Promise.race([p.catch(() => fallback), new Promise<T>(r => setTimeout(() => r(fallback), ms))])
+  const limit = <T,>(name: string, p: Promise<T>, fallback: T, ms = 9000): Promise<T> =>
+    Promise.race([
+      p.catch((e: unknown) => { problems.push(name + ': ' + (e instanceof Error ? e.message.slice(0, 80) : 'failed')); return fallback }),
+      new Promise<T>(r => setTimeout(() => { problems.push(name + ': timed out'); r(fallback) }, ms)),
+    ])
   const iclAll = async (): Promise<Ev[]> => {
     if (!icloudConfigured()) return []
     const out: Ev[] = []
@@ -59,9 +65,9 @@ export async function GET(req: NextRequest) {
     return out
   }
   const [events, games, icl] = await Promise.all([
-    limit<Ev[]>(listEvents(today, today), []),
-    limit<Ev[]>(layerEvents('liverpool', today, today), []),
-    limit<Ev[]>(iclAll(), []),
+    limit<Ev[]>('Google calendar', listEvents(today, today), []),
+    limit<Ev[]>('Liverpool', layerEvents('liverpool', today, today), []),
+    limit<Ev[]>('iCloud', iclAll(), []),
   ])
 
   const timed = [
@@ -73,8 +79,10 @@ export async function GET(req: NextRequest) {
   if (timed.length) { lines.push(evening ? 'TOMORROW' : 'TODAY'); for (const x of timed) lines.push((x.t !== null && !Number.isNaN(x.t) ? hhmm(x.t) + ' ' : '• ') + x.text) }
   if (tasks?.length) { lines.push('', 'TASKS (' + tasks.length + ')'); for (const t of tasks) lines.push((t.is_frog ? '🐸 ' : '• ') + (t.start_time ? t.start_time.slice(0, 5) + ' ' : '') + t.title) }
   if (!lines.length) lines.push(evening ? 'Nothing scheduled tomorrow.' : 'Nothing scheduled today.')
+  if (problems.length) lines.push('', '(Could not read: ' + problems.join('; ') + ')')
   const text = lines.join('\n')
-  if (dry) return NextResponse.json({ ok: true, text })
+  const checked = `Checked ${today}: tasks ${tasks?.length ?? 0}, reminders ${todays.length} (of ${rems?.length ?? 0}), Google ${events.length}, iCloud ${icl.length}, Liverpool ${games.length}`
+  if (dry) return NextResponse.json({ ok: true, text, checked })
 
   const sent: string[] = [], failed: string[] = []
   const title = 'FlowState - ' + (evening ? 'tomorrow, ' : '') + target.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/London' })
@@ -97,7 +105,7 @@ export async function GET(req: NextRequest) {
   }
   console.log('[summary]', evening ? 'evening' : 'morning', today, 'sent:', sent.join(',') || '-', 'failed:', failed.join(',') || '-')
   if (failed.length && !sent.length) return NextResponse.json({ error: failed.join(', ') }, { status: 502 })
-  return NextResponse.json({ ok: true, sent, failed })
+  return NextResponse.json({ ok: true, sent, failed, text, checked })
   } catch (e) {
     return NextResponse.json({ error: 'Summary crashed: ' + (e instanceof Error ? e.message : 'unknown') }, { status: 500 })
   }
