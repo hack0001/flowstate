@@ -1,4 +1,4 @@
-// Animation Plans data layer (migration 061). Tables: motion_plans, motion_shots.
+// Animation Plans data layer (migration 071). Tables: motion_plans, motion_shots.
 import { supabase } from '@/lib/supabase'
 import { fmtTime, type MotionReference, type ReferenceClip } from '@/lib/references'
 
@@ -54,7 +54,7 @@ export type VideoOption = { id: string; title: string; script_url: string | null
 
 function explain(msg: string): string {
   if (/schema cache|does not exist|PGRST205/i.test(msg))
-    return `Animation Plans tables not found (${msg}). Run supabase/migrations/061_motion_plans.sql in the Supabase SQL editor; it ends by refreshing the API. If the SQL editor shows an error, that error is the problem.`
+    return `Animation Plans tables not found (${msg}). Run supabase/migrations/071_motion_plans.sql in the Supabase SQL editor; it ends by refreshing the API. If the SQL editor shows an error, that error is the problem.`
   return msg
 }
 

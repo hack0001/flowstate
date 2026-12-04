@@ -29,7 +29,7 @@ Video 01 folder: `07_PROJECTS/LONGFORM/If you dont understand inflation you dont
 
 | Page | What it does | Data |
 |---|---|---|
-| **Animation Plans** (`/motion/plans`) | Per video: import the script from its Google Doc, split into sections, draft shot ideas with Claude (this style system as the brief), attach Reference Bank clips, approve shots, copy a build brief | `motion_plans`, `motion_shots` (migration 061) |
+| **Animation Plans** (`/motion/plans`) | Per video: import the script from its Google Doc, split into sections, draft shot ideas with Claude (this style system as the brief), attach Reference Bank clips, approve shots, copy a build brief | `motion_plans`, `motion_shots` (migration 071) |
 | **Motion Studio** (`/motion`) | Edit the Kinetic Short template live, autosaves, attach reference clips per scene, copy recreation brief, export render props | `motion_projects` (052, 060) |
 | **Reference Bank** (`/references`) | Store Shorts / long-form references (upload or YouTube), mark clips with in/out, tags and notes | `motion_references`, `motion_reference_clips` (060) |
 
