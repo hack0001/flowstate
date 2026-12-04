@@ -1,4 +1,5 @@
 import { unstable_cache } from 'next/cache'
+import { createSupabaseServiceClient } from '@/lib/supabaseServer'
 import { listCalendars, listCalendarEvents, type GcalEvent } from '@/lib/googleCalendar'
 import { icloudConfigured, icloudCalendars, icloudEvents, icloudBirthdays } from '@/lib/icloudCalendar'
 
@@ -16,6 +17,7 @@ const FIXED: LayerInfo[] = [
   { id: 'uk', name: 'UK holidays', color: '#14b8a6' },
   { id: 'christian', name: 'Christian holidays', color: '#c9a227' },
   { id: 'birthdays', name: 'Birthdays', color: '#ec4899' },
+  { id: 'clients', name: 'Client follow-ups', color: '#f97316' },
 ]
 const CHRISTIAN_ID = 'en.christian#holiday@group.v.calendar.google.com'
 const BIRTHDAYS_ID = 'addressbook#contacts@group.v.calendar.google.com'
@@ -102,6 +104,23 @@ async function christianAll(from: string, to: string): Promise<GcalEvent[]> {
   } catch { return listCalendarEvents(CHRISTIAN_ID, from, to) }
 }
 
+// Chase dates from the Clients pipeline (072_clients.sql), shown as all-day items. Overdue ones land on today.
+async function clientFollowUps(from: string, to: string): Promise<GcalEvent[]> {
+  const db = createSupabaseServiceClient()
+  const { data, error } = await db.from('clients').select('id,business,stage,follow_up').not('follow_up', 'is', null).lte('follow_up', to)
+  if (error) return []   // table not created yet: just show nothing
+  const today = todayKey()
+  const out: GcalEvent[] = []
+  for (const c of data ?? []) {
+    if (['Launched', 'Retainer', 'Not interested'].includes(c.stage)) continue
+    const overdue = c.follow_up < today
+    const date = overdue ? today : c.follow_up as string
+    if (date < from || date > to) continue
+    out.push({ id: 'client-' + c.id, title: '📧 Chase ' + c.business + ' (' + c.stage + ')' + (overdue ? ' - overdue' : ''), date, startMin: null, endMin: null, allDay: true, link: null })
+  }
+  return out
+}
+
 async function ukHolidays(from: string, to: string): Promise<GcalEvent[]> {
   const res = await fetch('https://www.gov.uk/bank-holidays.json', { next: { revalidate: 24 * 3600 } })
   if (!res.ok) throw new Error('gov.uk bank holidays ' + res.status)
@@ -127,6 +146,7 @@ export async function layerEvents(layer: string, from: string, to: string): Prom
   if (layer === 'uk') return ukHolidays(from, to)
   if (layer === 'christian') return christianAll(from, to)
   if (layer === 'birthdays') return birthdays(from, to)
+  if (layer === 'clients') return clientFollowUps(from, to)
   if (layer === 'icbday') return icloudBirthdays(from, to)
   if (layer.startsWith('ic:')) return icloudEvents(layer.slice(3), from, to)
   if (layer.startsWith('cal:')) return listCalendarEvents(layer.slice(4), from, to)

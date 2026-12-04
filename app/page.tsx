@@ -1,4 +1,5 @@
 'use client'
+import { fetchClients, isDue, CLOSED_STAGES } from '@/lib/clients'
 import { useEffect, useState, useCallback, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
 import { Zap, Star, ChevronRight, CalendarDays, Sunrise, BarChart2, Moon, FolderOpen, Film, BookOpen, CheckSquare, User, Target, Tv, Link2, ShoppingBag, X, Activity, Camera, Layers, Lightbulb, Plus, Flame, GripVertical, ShoppingCart, Bell, Sparkles, Palette, Library, Disc3, FileEdit, TrendingUp, LineChart } from 'lucide-react'
@@ -406,6 +407,8 @@ export default function Home() {
   const isEveningReady = h >= 20 && !eveningDone
   const routeFor = (s: DailyPlanSection) => (s === 'youtube' ? 'content' : s)
   const n = (k: string) => counts[k] ?? 0
+  const [clientStats, setClientStats] = useState<{ active: number; due: number } | null>(null)
+  useEffect(() => { fetchClients().then(({ data, error }) => { if (!error) setClientStats({ active: data.filter(c => !CLOSED_STAGES.includes(c.stage)).length, due: data.filter(isDue).length }) }) }, [])
 
   // Thin wrappers over the shared templates in components/ui.
   const tile = (label: string, value: string, sub: string, color: string, onClick?: () => void) =>
@@ -499,6 +502,7 @@ export default function Home() {
               {tile('Etsy', String(n('etsy')), 'to do', n('etsy') ? TOP5_COLOR.etsy : D.teal, () => navTo('etsy'))}
               {tile('X / Social', String(n('x')), 'ideas to post', n('x') ? TOP5_COLOR.x : D.teal, () => navTo('x'))}
               {tile('Vault', String(n('vault')), 'to read', n('vault') ? TOP5_COLOR.vault : D.teal, () => navTo('vault'))}
+              {clientStats && tile('Clients', String(clientStats.active), clientStats.due ? clientStats.due + ' to chase' : 'in pipeline', clientStats.due ? D.red : D.teal, () => navTo('clients'))}
               {tile('Site ideas', String(ideas.length), 'parked', D.vio, () => navTo('ideas'))}
             </Grid>
 

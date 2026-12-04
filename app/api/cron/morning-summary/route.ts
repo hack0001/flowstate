@@ -76,6 +76,13 @@ export async function GET(req: NextRequest) {
     limit<Ev[]>('iCloud', iclAll(), []),
   ])
 
+  // Clients to chase (due today or overdue; tomorrow's in the evening push). Shown in the morning batch.
+  const chase: string[] = []
+  if (mode !== 'afternoon') {
+    const { data: cl } = await db.from('clients').select('business,stage,follow_up').not('follow_up', 'is', null).lte('follow_up', today)
+    for (const c of cl ?? []) if (!['Launched', 'Retainer', 'Not interested'].includes(c.stage)) chase.push('• ' + c.business + ' (' + c.stage + (c.follow_up < today ? ', overdue' : '') + ')')
+  }
+
   const timed = [
     ...icl.map(e => ({ t: e.startMin, text: e.title })),
     ...events.map(e => ({ t: e.startMin, text: e.title })),
@@ -85,6 +92,7 @@ export async function GET(req: NextRequest) {
   const partTasks = (tasks ?? []).filter(t => inPart(t.start_time ? Number(t.start_time.slice(0, 2)) * 60 + Number(t.start_time.slice(3, 5)) : null))
   const label = evening ? 'TOMORROW' : afternoon ? 'THIS AFTERNOON' : 'THIS MORNING'
   if (timed.length) { lines.push(label); for (const x of timed) lines.push((x.t !== null && !Number.isNaN(x.t) ? hhmm(x.t) + ' ' : '• ') + x.text) }
+  if (chase.length) { lines.push('', '📧 CHASE (' + chase.length + ')', ...chase) }
   if (partTasks.length) { lines.push('', 'TASKS (' + partTasks.length + ')'); for (const t of partTasks) lines.push((t.is_frog ? '🐸 ' : '• ') + (t.start_time ? t.start_time.slice(0, 5) + ' ' : '') + t.title) }
   // The afternoon push only goes out when there is something left to say (a manual test with force=1 always sends).
   if (afternoon && !lines.length && !force && !dry) return NextResponse.json({ ok: true, skipped: 'nothing left this afternoon' })

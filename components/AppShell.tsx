@@ -35,7 +35,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
       { route:'references', label:'Reference Bank' }, { route:'music', label:'Music' }, { route:'adobe-skills', label:'Adobe Skills' } ] },
     { label:'Grow', color:'#f97316', icon:<TrendingUp size={14}/>, items:[
       { route:'seo', label:'SEO' }, { route:'x', label:'X / Social' }, { route:'instagram', label:'Instagram' },
-      { route:'etsy', label:t('etsy') }, { route:'betfair', label:'Betfair Desk' } ] },
+      { route:'clients', label:'Clients' }, { route:'etsy', label:t('etsy') }, { route:'betfair', label:'Betfair Desk' } ] },
     { label:'Life', color:C.cyan, icon:<Activity size={14}/>, items:[
       { route:'physical', label:'Physical' }, { route:'nsdr', label:'NSDR' }, { route:'welsh', label:'Welsh' },
       { route:'goals', label:'Goals' }, { route:'personal', label:t('personal') } ] },
