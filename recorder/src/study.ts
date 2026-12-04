@@ -28,6 +28,7 @@ import { HISTORY_BUCKET, expandHistory, historyPath, type HistDay, type HistInde
 import { pickPath, OFF } from '../../lib/betfair/insights'
 import { ladderMid, priceAtIndex, tickDown, tickIndex, tickUp, ticksBetween } from '../../lib/betfair/ticks'
 import { footballBenter, overUnderBlend, racingBenter, selfTest, type Deps } from './benter'
+import { simulatorLines } from './simulator'
 import { horseImplied, impliedSection, solveGrid, placeRacesOf, racingPricePath, winVsPlace, type PlaceRace } from './implied'
 
 const C = 0.05                                      // commission on net winnings
@@ -3078,6 +3079,19 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
   L.push(...quotingLines(Q, qTraded))
   L.push(...fillLines(F))
   L.push(...noiseLines(NS))
+  // the market simulator, calibrated to what the delayed feed measures accurately: minute-level movement and reversal in
+  // the last 15 minutes, and the money at the top of the book
+  try {
+    const late = V.bands.filter(b => b.hi <= 15)
+    const mv = late.flatMap(b => b.mid), revN = late.reduce((a, b) => a + b.revMid[0], 0), revY = late.reduce((a, b) => a + b.revMid[1], 0)
+    const tops: number[] = []
+    for (const s of NS) for (let i = 0; i <= 120; i += 6) { if (s.sb[i] > 0) tops.push(s.sb[i]); if (s.sl[i] > 0) tops.push(s.sl[i]) }
+    tops.sort((a, b) => a - b)
+    if (mv.length > 500 && revN > 100 && tops.length > 100) {
+      log.info('Scout: market simulator')
+      L.push(...simulatorLines({ ticksPerMin: avg(mv), revMin: revY / revN, topSize: Math.max(20, Math.min(2000, tops[Math.floor(tops.length / 2)])) }, { pct, pfmt, pOf, tStat, table }))
+    }
+  } catch (e) { log.warn('Simulator skipped:', errText(e)); L.push('', '### The market simulator', '', `Skipped: ${errText(e)}`) }
   L.push(...labLines(LAB))
   const groups = ['Shortened 5%+ in the last 5 min', 'Steady', 'Drifted 5%+ in the last 5 min']
   L.push('**Market support in the last 5 minutes** (back at Betfair SP):', '', table(['Group', 'Runners', 'Won', 'Return at SP', 'p'], groups.map(g => {
