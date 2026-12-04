@@ -257,10 +257,10 @@ function CalendarPageInner() {
     } catch { setDiag('Check failed — is the app deployed?') }
   }
   const [testMsg, setTestMsg] = useState<string | null>(null)
-  async function sendTestNotification(evening = false) {
+  async function sendTestNotification(part: 'morning' | 'afternoon' | 'evening' = 'morning') {
     setTestMsg('Sending…')
     try {
-      const r = await fetch(evening ? '/api/cron/evening-summary' : '/api/cron/morning-summary')
+      const r = await fetch(part === 'evening' ? '/api/cron/evening-summary' : part === 'afternoon' ? '/api/cron/afternoon-summary?force=1' : '/api/cron/morning-summary')
       const d = await r.json().catch(() => ({ error: 'server error ' + r.status + ' (not JSON)' })) as { ok?: boolean; sent?: string[]; failed?: string[]; error?: string; text?: string; checked?: string }
       setTestMsg(r.ok && d.ok ? 'Sent (' + (d.sent ?? []).join(', ') + ')' + (d.failed?.length ? ' — failed: ' + d.failed.join(', ') : '') + '. Check your phone.\n\n' + (d.checked ?? '') + '\n\nWhat it sent:\n' + (d.text ?? '') : 'Failed: ' + (d.error ?? r.status))
     } catch { setTestMsg('Failed: could not reach the server') }
@@ -1597,7 +1597,8 @@ function CalendarPageInner() {
           <pre style={{ margin:0, whiteSpace:'pre-wrap', overflowWrap:'anywhere', fontFamily:'inherit', fontSize:'0.78rem', color:C.sec, lineHeight:1.5 }}>{diag}</pre>
           <button onClick={pushAllToGoogle} disabled={syncingAll} style={{ marginTop:'1rem', padding:'0.5rem 1rem', background:GCAL_COLOR, border:'none', borderRadius:'0.5rem', color:'#001', fontWeight:800, cursor:'pointer', fontFamily:'inherit', fontSize:'0.78rem', opacity:syncingAll?0.6:1 }}>{syncingAll ? 'Pushing…' : 'Push all alerts to Google now'}</button>
           <button onClick={() => sendTestNotification()} style={{ marginTop:'1rem', marginLeft:'0.5rem', padding:'0.5rem 1rem', background:'transparent', border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.text, fontWeight:800, cursor:'pointer', fontFamily:'inherit', fontSize:'0.78rem' }}>Send test notification</button>
-          <button onClick={() => sendTestNotification(true)} style={{ marginTop:'1rem', marginLeft:'0.5rem', padding:'0.5rem 1rem', background:'transparent', border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.text, fontWeight:800, cursor:'pointer', fontFamily:'inherit', fontSize:'0.78rem' }}>Send tomorrow's summary</button>
+          <button onClick={() => sendTestNotification('evening')} style={{ marginTop:'1rem', marginLeft:'0.5rem', padding:'0.5rem 1rem', background:'transparent', border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.text, fontWeight:800, cursor:'pointer', fontFamily:'inherit', fontSize:'0.78rem' }}>Send tomorrow's summary</button>
+          <button onClick={() => sendTestNotification('afternoon')} style={{ marginTop:'1rem', marginLeft:'0.5rem', padding:'0.5rem 1rem', background:'transparent', border:'1px solid '+C.border, borderRadius:'0.5rem', color:C.text, fontWeight:800, cursor:'pointer', fontFamily:'inherit', fontSize:'0.78rem' }}>Send afternoon summary</button>
           {testMsg && <p style={{ margin:'0.6rem 0 0', fontSize:'0.78rem', color:C.sec, overflowWrap:'anywhere', whiteSpace:'pre-wrap' }}>{testMsg}</p>}
           {syncMsgAll && <pre style={{ margin:'0.8rem 0 0', whiteSpace:'pre-wrap', overflowWrap:'anywhere', fontFamily:'inherit', fontSize:'0.76rem', color:C.green, lineHeight:1.5 }}>{syncMsgAll}</pre>}
         </Modal>

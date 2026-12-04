@@ -35,7 +35,13 @@ export async function GET(req: NextRequest) {
   if (!topic && !chatHook && !dry) return NextResponse.json({ error: 'Set NTFY_TOPIC and/or GOOGLE_CHAT_WEBHOOK' }, { status: 500 })
 
   try {
-  const evening = req.nextUrl.searchParams.get('mode') === 'evening'
+  // morning = this morning (before 12:00) plus anything with no time; afternoon = the rest of today (12:00 onwards);
+  // evening = everything tomorrow.
+  const mode = req.nextUrl.searchParams.get('mode')
+  const evening = mode === 'evening', afternoon = mode === 'afternoon'
+  const force = req.nextUrl.searchParams.get('force') === '1'
+  const NOON = 12 * 60
+  const inPart = (t: number | null) => evening ? true : afternoon ? (t !== null && !Number.isNaN(t) && t >= NOON) : (t === null || Number.isNaN(t) || t < NOON)
   const target = new Date(Date.now() + (evening ? 86400000 : 0))
   const today = target.toLocaleDateString('en-CA', { timeZone: 'Europe/London' })   // the day being summarised
   const db = createSupabaseServiceClient()
@@ -75,17 +81,21 @@ export async function GET(req: NextRequest) {
     ...events.map(e => ({ t: e.startMin, text: e.title })),
     ...games.map(e => ({ t: e.startMin, text: e.title })),
     ...todays.map(r => ({ t: r.timeLabel ? Number(r.timeLabel.slice(0, 2)) * 60 + Number(r.timeLabel.slice(3, 5)) || null : null, text: (r.emoji ? r.emoji + ' ' : '') + r.title })),
-  ].sort((a, b) => (a.t ?? 9999) - (b.t ?? 9999))
-  if (timed.length) { lines.push(evening ? 'TOMORROW' : 'TODAY'); for (const x of timed) lines.push((x.t !== null && !Number.isNaN(x.t) ? hhmm(x.t) + ' ' : '• ') + x.text) }
-  if (tasks?.length) { lines.push('', 'TASKS (' + tasks.length + ')'); for (const t of tasks) lines.push((t.is_frog ? '🐸 ' : '• ') + (t.start_time ? t.start_time.slice(0, 5) + ' ' : '') + t.title) }
-  if (!lines.length) lines.push(evening ? 'Nothing scheduled tomorrow.' : 'Nothing scheduled today.')
+  ].filter(x => inPart(x.t)).sort((a, b) => (a.t ?? -1) - (b.t ?? -1))
+  const partTasks = (tasks ?? []).filter(t => inPart(t.start_time ? Number(t.start_time.slice(0, 2)) * 60 + Number(t.start_time.slice(3, 5)) : null))
+  const label = evening ? 'TOMORROW' : afternoon ? 'THIS AFTERNOON' : 'THIS MORNING'
+  if (timed.length) { lines.push(label); for (const x of timed) lines.push((x.t !== null && !Number.isNaN(x.t) ? hhmm(x.t) + ' ' : '• ') + x.text) }
+  if (partTasks.length) { lines.push('', 'TASKS (' + partTasks.length + ')'); for (const t of partTasks) lines.push((t.is_frog ? '🐸 ' : '• ') + (t.start_time ? t.start_time.slice(0, 5) + ' ' : '') + t.title) }
+  // The afternoon push only goes out when there is something left to say (a manual test with force=1 always sends).
+  if (afternoon && !lines.length && !force && !dry) return NextResponse.json({ ok: true, skipped: 'nothing left this afternoon' })
+  if (!lines.length) lines.push(evening ? 'Nothing scheduled tomorrow.' : afternoon ? 'Nothing left this afternoon.' : 'Nothing scheduled this morning.')
   if (problems.length) lines.push('', '(Could not read: ' + problems.join('; ') + ')')
   const text = lines.join('\n')
   const checked = `Checked ${today}: tasks ${tasks?.length ?? 0}, reminders ${todays.length} (of ${rems?.length ?? 0}), Google ${events.length}, iCloud ${icl.length}, Liverpool ${games.length}`
   if (dry) return NextResponse.json({ ok: true, text, checked })
 
   const sent: string[] = [], failed: string[] = []
-  const title = 'FlowState - ' + (evening ? 'tomorrow, ' : '') + target.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/London' })
+  const title = 'FlowState - ' + (evening ? 'tomorrow, ' : afternoon ? 'this afternoon, ' : 'this morning, ') + target.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/London' })
 
   if (topic) {
     const token = process.env.NTFY_TOKEN
@@ -103,7 +113,7 @@ export async function GET(req: NextRequest) {
     const res = await fetch(chatHook, { method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: JSON.stringify({ text: '*' + title + '*\n' + text }) })
     ;(res.ok ? sent : failed).push('google-chat ' + res.status)
   }
-  console.log('[summary]', evening ? 'evening' : 'morning', today, 'sent:', sent.join(',') || '-', 'failed:', failed.join(',') || '-')
+  console.log('[summary]', mode ?? 'morning', today, 'sent:', sent.join(',') || '-', 'failed:', failed.join(',') || '-')
   if (failed.length && !sent.length) return NextResponse.json({ error: failed.join(', ') }, { status: 502 })
   return NextResponse.json({ ok: true, sent, failed, text, checked })
   } catch (e) {

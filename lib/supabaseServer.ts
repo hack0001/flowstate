@@ -44,7 +44,8 @@ export function createSupabaseServerClient(): SupabaseClient {
 // server-to-server jobs with no user session (the nightly Search Console
 // cron). Never expose to the browser, never pass user input into it unchecked.
 export function createSupabaseServiceClient(): SupabaseClient {
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+  // Tolerate a pasted key with stray spaces / a newline / surrounding quotes (a common cause of "Invalid API key").
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim().replace(/^["']+|["']+$/g, '').trim()
   if (!serviceKey) {
     throw new Error('SUPABASE_SERVICE_ROLE_KEY is not set -- needed for the scheduled Search Console sync (Supabase dashboard -> Project Settings -> API -> service_role key).')
   }

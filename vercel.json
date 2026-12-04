@@ -12,6 +12,10 @@
       "schedule": "30 6 * * *"
     },
     {
+      "path": "/api/cron/afternoon-summary",
+      "schedule": "0 12 * * *"
+    },
+    {
       "path": "/api/cron/evening-summary",
       "schedule": "0 18 * * *"
     }
