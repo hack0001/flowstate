@@ -3,11 +3,13 @@
 // worth copying (in/out, tags, notes, a still) and attach those clips to Motion Studio scenes.
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { ChevronLeft, Plus, Upload, Youtube, Trash2, Scissors, Play, Repeat, X, Search, Film, Library, Link2 } from 'lucide-react'
+import { ChevronLeft, Plus, Upload, Youtube, Trash2, Scissors, Play, Repeat, X, Search, Film, Library, Link2, Clapperboard, Images } from 'lucide-react'
+import { framesFromVideo, recordRegion, makeSheets } from '@/lib/clipFrames'
 import { RefPlayer, type RefPlayerHandle } from '@/components/motion/RefPlayer'
 import {
   CLIP_TAGS, listReferences, addReference, updateReference, deleteReference, uploadReferenceFile, signedUrls,
   listClips, saveClip, deleteClip, parseYouTubeId, fmtTime, type MotionReference, type ReferenceClip,
+  saveClipFrames,
 } from '@/lib/references'
 
 import { C as BASE } from '@/lib/theme'
@@ -175,6 +177,8 @@ function ReferenceBank() {
   const [editId, setEditId] = useState<string | undefined>()
   const [saving, setSaving] = useState(false)
   const [flash, setFlash] = useState<string | null>(null)
+  const [framing, setFraming] = useState<{ id: string; pct: number; msg: string } | null>(null)
+  const [viewing, setViewing] = useState<ReferenceClip | null>(null)
 
   useEffect(() => setMounted(true), [])
   // If focus ever lands inside an embedded player, hand it back so I / O / Enter keep working.
@@ -187,7 +191,7 @@ function ReferenceBank() {
   const load = useCallback(async () => {
     const [{ references, error }, { clips, error: e2 }] = await Promise.all([listReferences(), listClips()])
     setRefs(references); setClips(clips); setErr(error ?? e2)
-    const u = await signedUrls([...references.map(r => r.storage_path ?? ''), ...clips.map(c => c.still_path ?? '')])
+    const u = await signedUrls([...references.map(r => r.storage_path ?? ''), ...clips.flatMap(c => [c.still_path ?? '', c.recording_path ?? '', ...(c.frame_sheets ?? [])])])
     setUrls(u)
   }, [])
   useEffect(() => { load() }, [load])
@@ -240,8 +244,45 @@ function ReferenceBank() {
     setSaving(false)
     if (error || !clip) { setErr('Clip not saved: ' + (error ?? 'unknown error')); return }
     setErr(null); setFlash(`Saved clip "${clip.label}" (${fmtTime(clip.start_s)}–${fmtTime(clip.end_s)})`); setTimeout(() => setFlash(null), 4000)
-    resetMark(); load()
+    resetMark(); await load()
+    if (!editId) {
+      if (sel.source === 'upload') makeFrames(clip)
+      else { setFlash(`Saved "${clip.label}". Press Record for Claude on it so Claude can see the motion.`); setTimeout(() => setFlash(null), 6000) }
+    }
   }
+  // Turn a clip into frame sheets (+ a recording for YouTube) so Claude can see the motion.
+  const makeFrames = async (c: ReferenceClip) => {
+    if (!sel || framing) return
+    const p = player.current
+    if (!p) return
+    setErr(null); setLoop(null)
+    try {
+      let frames, fps, recording: Blob | null = null
+      if (sel.source === 'youtube') {
+        const box = p.box(); if (!box) throw new Error('Player not ready yet.')
+        setFraming({ id: c.id, pct: 0, msg: 'Choose “This tab” and Share — recording the clip…' })
+        const r = await recordRegion(box, c.start_s, c.end_s, { seek: p.seek, play: p.play, pause: p.pause, getTime: p.getTime },
+          pct => setFraming({ id: c.id, pct, msg: 'Recording…' }))
+        frames = r.frames; fps = r.fps; recording = r.recording
+      } else {
+        const v = p.videoEl(); if (!v) throw new Error('Video not loaded yet.')
+        setFraming({ id: c.id, pct: 0, msg: 'Reading frames…' })
+        const r = await framesFromVideo(v, c.start_s, c.end_s, pct => setFraming({ id: c.id, pct, msg: 'Reading frames…' }))
+        frames = r.frames; fps = r.fps
+      }
+      if (!frames.length) throw new Error('No frames were captured. Try again with the video visible on screen.')
+      setFraming({ id: c.id, pct: 1, msg: 'Saving frames…' })
+      const sheets = await makeSheets(frames, c.start_s, `${c.label} · ${sel.title}`)
+      const { error } = await saveClipFrames(c, sheets, fps, frames.length, recording)
+      if (error) throw new Error(error)
+      setFlash(`Claude can now see "${c.label}": ${frames.length} frames${recording ? ' + recording' : ''}.`); setTimeout(() => setFlash(null), 5000)
+      load()
+    } catch (e) {
+      const m = e instanceof Error ? e.message : String(e)
+      setErr(/Permission|NotAllowed|denied/i.test(m) ? 'Recording cancelled. Press Record for Claude again and choose “This tab”, then Share.' : 'Frames not made: ' + m)
+    } finally { setFraming(null) }
+  }
+
   const edit = (c: ReferenceClip) => {
     setEditId(c.id); setInS(c.start_s); setOutS(c.end_s); setClipLabel(c.label); setClipTags(c.tags); setClipNotes(c.notes ?? '')
     setLoop({ start: c.start_s, end: c.end_s })
@@ -439,16 +480,26 @@ function ReferenceBank() {
                           const th = thumbFor(sel, c)
                           const playing = loop && loop.start === c.start_s && loop.end === c.end_s
                           return (
-                            <div key={c.id} style={{ display:'flex', gap:8, alignItems:'center', background:C.card, border:'1px solid '+(playing ? C.teal : C.border), borderRadius:8, padding:6 }}>
+                            <div key={c.id} style={{ display:'flex', flexWrap:'wrap', gap:8, alignItems:'center', background:C.card, border:'1px solid '+(playing ? C.teal : C.border), borderRadius:8, padding:6 }}>
                               <div style={{ width:64, height:40, background:'#000', borderRadius:5, overflow:'hidden', flexShrink:0 }}>{th && <img src={th} alt="" style={{ width:'100%', height:'100%', objectFit:'cover' }} />}</div>
-                              <div style={{ flex:1, minWidth:0 }}>
+                              <div style={{ flex:'1 1 160px', minWidth:0 }}>
                                 <div style={{ fontSize:'0.78rem', fontWeight:600 }}>{c.label}</div>
                                 <div style={{ fontSize:'0.66rem', color:C.sec }}>{fmtTime(c.start_s)} → {fmtTime(c.end_s)} · {c.tags.join(', ')}</div>
                                 {c.notes && <div style={{ fontSize:'0.68rem', color:C.muted, marginTop:2 }}>{c.notes}</div>}
+                                {framing?.id === c.id
+                                  ? <div style={{ marginTop:4 }}><div style={{ fontSize:'0.66rem', color:C.teal }}>{framing.msg}</div><div style={{ height:4, background:C.surface, borderRadius:2, overflow:'hidden', marginTop:2 }}><div style={{ width:`${Math.round(framing.pct * 100)}%`, height:'100%', background:C.teal }} /></div></div>
+                                  : (c.frame_sheets?.length
+                                    ? <button onClick={() => setViewing(c)} style={{ marginTop:4, background:'none', border:'none', padding:0, color:C.teal, fontSize:'0.66rem', cursor:'pointer', fontFamily:'inherit' }}>✓ Claude can see this: {c.frames_count} frames{c.recording_path ? ' + recording' : ''} · view</button>
+                                    : <div style={{ marginTop:4, fontSize:'0.66rem', color:C.gold }}>Claude can&apos;t see this clip yet</div>)}
                               </div>
+                              <div style={{ display:'flex', gap:6, marginLeft:'auto', flexWrap:'wrap', justifyContent:'flex-end' }}>
+                              <button style={{ ...btn(!c.frame_sheets?.length), padding:'0.3rem 0.5rem' }} disabled={!!framing} onClick={() => makeFrames(c)} title={sel.source === 'youtube' ? 'Records the clip from the player so Claude can see the motion (Chrome asks to share this tab)' : 'Reads the clip\'s frames so Claude can see the motion'}>
+                                <Clapperboard size={12} />{sel.source === 'youtube' ? (c.recording_path ? 'Re-record' : 'Record for Claude') : (c.frame_sheets?.length ? 'Redo frames' : 'Make frames')}
+                              </button>
                               <button style={{ ...btn(!!playing), padding:'0.3rem 0.5rem' }} onClick={() => { setLoop(playing ? null : { start: c.start_s, end: c.end_s }); if (!playing) player.current?.play() }} title="Loop this clip"><Repeat size={12} /></button>
                               <button style={{ ...btn(), padding:'0.3rem 0.5rem' }} onClick={() => edit(c)}>Edit</button>
                               <button style={{ ...btn(false, true), padding:'0.3rem' }} onClick={() => removeClip(c)} aria-label="Delete clip"><Trash2 size={12} /></button>
+                              </div>
                             </div>
                           )
                         })}
@@ -461,6 +512,7 @@ function ReferenceBank() {
           </div>
         </div>
       )}
+      {viewing && <FramesViewer clip={viewing} urls={urls} onClose={() => setViewing(null)} />}
       <style>{`.ref-yt iframe{position:absolute;inset:0;width:100%;height:100%}
         @media (max-width: 900px){ .refs-grid, .refs-detail { grid-template-columns: 1fr !important; } .refs-grid > div { position: static !important; max-height: none !important; border: none !important; } }`}</style>
     </div>
@@ -537,6 +589,31 @@ function VideoDetails({ reference, onSaved }: { reference: MotionReference; onSa
         <textarea style={{ ...inputStyle, minHeight:50, resize:'vertical' }} value={notes} onChange={e => setNotes(e.target.value)} placeholder="What you like about this video overall" />
       </div>
       {msg && <div style={{ color:C.red, fontSize:'0.72rem', marginTop:6 }}>{msg}</div>}
+    </div>
+  )
+}
+
+// What Claude sees for a clip: the recording (if any) and the frame sheets in order.
+function FramesViewer({ clip, urls, onClose }: { clip: ReferenceClip; urls: Record<string, string>; onClose: () => void }) {
+  return (
+    <div onClick={onClose} style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.7)', zIndex:60, display:'grid', placeItems:'center', padding:16 }}>
+      <div onClick={e => e.stopPropagation()} style={{ width:'min(1100px,100%)', maxHeight:'90vh', overflow:'auto', background:C.surface, border:'1px solid '+C.border, borderRadius:12, padding:'1rem' }}>
+        <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:10 }}>
+          <Images size={16} color={C.teal} />
+          <div style={{ fontWeight:700 }}>{clip.label}</div>
+          <div style={{ color:C.sec, fontSize:'0.75rem' }}>{clip.frames_count} frames at {clip.frames_fps} fps · what Claude sees</div>
+          <div style={{ flex:1 }} />
+          <button onClick={onClose} style={{ ...btn(), padding:'0.3rem' }} aria-label="Close"><X size={14} /></button>
+        </div>
+        {clip.recording_path && urls[clip.recording_path] && (
+          <video src={urls[clip.recording_path]} controls loop autoPlay muted playsInline style={{ width:'100%', maxHeight:'50vh', background:'#000', borderRadius:8, marginBottom:12 }} />
+        )}
+        <div style={{ display:'grid', gap:10 }}>
+          {(clip.frame_sheets ?? []).map(p => urls[p]
+            ? <img key={p} src={urls[p]} alt="Frame sheet" style={{ width:'100%', borderRadius:8, border:'1px solid '+C.border }} />
+            : <div key={p} style={{ color:C.muted, fontSize:'0.75rem' }}>Loading sheet…</div>)}
+        </div>
+      </div>
     </div>
   )
 }

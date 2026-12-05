@@ -13,6 +13,10 @@ export type RefPlayerHandle = {
   isPaused: () => boolean
   /** JPEG of the current frame (uploads only; YouTube frames can't be captured). */
   still: () => Promise<Blob | null>
+  /** The <video> element (uploads only), for reading frames. */
+  videoEl: () => HTMLVideoElement | null
+  /** The box the player is drawn in, for recording that region of the screen. */
+  box: () => HTMLElement | null
 }
 
 type Props = {
@@ -58,6 +62,8 @@ export const RefPlayer = forwardRef<RefPlayerHandle, Props>(function RefPlayer(
     pause: () => { if (isYT) yt.current?.pauseVideo?.(); else video.current?.pause() },
     isPaused: () => isYT ? yt.current?.getPlayerState?.() !== 1 : (video.current?.paused ?? true),
     still: () => (!isYT && video.current) ? captureStill(video.current) : Promise.resolve(null),
+    videoEl: () => isYT ? null : video.current,
+    box: () => isYT ? ytHost.current : (video.current?.parentElement ?? null),
   }), [isYT])
 
   // YouTube player lifecycle

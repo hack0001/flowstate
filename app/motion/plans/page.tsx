@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import {
   ChevronLeft, Plus, Sparkles, Copy, Trash2, ArrowUp, ArrowDown, FileText, Film, Library, Scissors, X,
-  ChevronDown, ChevronRight, Download, Loader2,
+  ChevronDown, ChevronRight, Download, Loader2, Eye, ExternalLink,
 } from 'lucide-react'
 import { C as BASE, MONO } from '@/lib/theme'
 import {
@@ -374,7 +374,7 @@ function PlanView({ id, onBack }: { id: string; onBack: () => void }) {
   const counts = useMemo(() => { const c: Record<string, number> = { total: shots.length }; shots.forEach(s => { c[s.status] = (c[s.status] ?? 0) + 1 }); return c }, [shots])
   const download = () => {
     if (!plan) return
-    const blob = new Blob([buildBrief(plan, shots, bank.byId, { only: 'all' })], { type:'text/markdown' })
+    const blob = new Blob([buildBrief(plan, shots, bank.byId, { only: 'all', origin: window.location.origin })], { type:'text/markdown' })
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = plan.title.replace(/[^a-z0-9]+/gi, '-').toLowerCase() + '-animation-plan.md'; a.click()
   }
 
@@ -420,10 +420,11 @@ function PlanView({ id, onBack }: { id: string; onBack: () => void }) {
           {bulk
             ? <button style={btn(true)} onClick={() => { stopBulk.current = true }}><Loader2 size={14} className="spin" />Drafting {bulk.done}/{bulk.total} · Stop</button>
             : <button style={btn(true)} onClick={draftAll}><Sparkles size={14} />Draft ideas for empty shots</button>}
-          <button style={btn(approved.length > 0)} disabled={!approved.length} onClick={() => copy(buildBrief(plan, shots, bank.byId), `Build brief for ${approved.length} approved shot${approved.length === 1 ? '' : 's'} copied. Paste it into a Claude session on the Flowstate repo.`)}>
+          <button style={btn(approved.length > 0)} disabled={!approved.length} onClick={() => copy(buildBrief(plan, shots, bank.byId, { origin: window.location.origin }), `Build brief for ${approved.length} approved shot${approved.length === 1 ? '' : 's'} copied. Paste it into a Claude session on the Flowstate repo.`)}>
             <Copy size={14} />Copy build brief ({approved.length} approved)
           </button>
           <button style={btn()} onClick={download} title="Whole plan as a markdown file"><Download size={14} />.md</button>
+          <a href={`/motion/claude?plan=${plan.id}`} target="_blank" rel="noreferrer" style={{ ...btn(), textDecoration:'none' }} title="The page Claude opens to see your reference clips while building"><Eye size={14} />Claude view</a>
         </div>
         <div style={{ display:'flex', gap:5, flexWrap:'wrap' }}>
           {(['all', ...SHOT_STATUSES.map(s => s.id)] as const).map(f => (
@@ -445,7 +446,7 @@ function PlanView({ id, onBack }: { id: string; onBack: () => void }) {
               state={saveState[s.id]} drafting={!!drafting[s.id]} bank={bank}
               onPatch={(p, now) => patchShot(s.id, p, now)} onDraft={() => draft(s.id)}
               onAttach={() => setPicker(s.id)} onInsert={() => insertAfter(idx)} onMove={d => move(idx, d)} onDelete={() => remove(s)}
-              onCopy={() => copy(buildBrief(plan, shots.map(x => x.id === s.id ? { ...x, status: 'approved' as const } : x).filter(x => x.id === s.id), bank.byId), `Brief for shot ${idx + 1} copied.`)}
+              onCopy={() => copy(buildBrief(plan, shots.map(x => x.id === s.id ? { ...x, status: 'approved' as const } : x).filter(x => x.id === s.id), bank.byId, { origin: window.location.origin }), `Brief for shot ${idx + 1} copied.`)}
             />
           )
         })}
@@ -509,6 +510,7 @@ function ShotCard({ shot: s, n, first, last, state, drafting, bank, onPatch, onD
             <div><span style={label}>Clip file name</span><input value={s.output_name ?? ''} onChange={e => onPatch({ output_name: e.target.value })} placeholder={`S${n}-01-Name`} style={{ ...inputStyle, fontFamily:MONO, fontSize:'0.74rem' }} /></div>
           </div>
           <div style={{ marginTop:8 }}><span style={label}>Notes</span><input value={s.notes ?? ''} onChange={e => onPatch({ notes: e.target.value })} placeholder="Anything Claude should know" style={inputStyle} /></div>
+          {s.output_url && <a href={s.output_url} target="_blank" rel="noreferrer" style={{ display:'inline-flex', alignItems:'center', gap:5, marginTop:8, color:C.gold, fontSize:'0.76rem', textDecoration:'none' }}><ExternalLink size={12} />Built clip</a>}
         </div>
 
         {/* Idea side */}

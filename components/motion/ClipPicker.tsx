@@ -22,7 +22,7 @@ export function useReferenceBank() {
     (async () => {
       const [{ references, error }, { clips, error: e2 }] = await Promise.all([listReferences(), listClips()])
       setRefs(references); setClips(clips); setError(error ?? e2)
-      setUrls(await signedUrls([...references.map(r => r.storage_path ?? ''), ...clips.map(c => c.still_path ?? '')]))
+      setUrls(await signedUrls([...references.map(r => r.storage_path ?? ''), ...clips.flatMap(c => [c.still_path ?? '', c.recording_path ?? '', ...(c.frame_sheets ?? [])])]))
     })()
   }, [])
   const byId = useMemo(() => {

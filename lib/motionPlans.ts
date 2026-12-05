@@ -45,6 +45,7 @@ export type MotionShot = {
   status: ShotStatus
   clip_ids: string[]
   output_name: string | null
+  output_url?: string | null          // link to the built clip (migration 073)
   notes: string | null
   created_at: string
   updated_at: string
@@ -182,7 +183,7 @@ function clipLines(clips: ClipWithRef[]): string[] {
 }
 
 /** Markdown hand-off for a Claude session on the Flowstate repo. */
-export function buildBrief(plan: MotionPlan, shots: MotionShot[], clipsById: Record<string, ClipWithRef>, opts: { only?: 'approved' | 'all' } = {}): string {
+export function buildBrief(plan: MotionPlan, shots: MotionShot[], clipsById: Record<string, ClipWithRef>, opts: { only?: 'approved' | 'all'; origin?: string } = {}): string {
   const picked = shots.filter(s => opts.only === 'all' ? s.status !== 'skip' : s.status === 'approved')
   const total = picked.reduce((a, s) => a + (s.duration_s ?? 0), 0)
   const L = [
@@ -194,6 +195,7 @@ export function buildBrief(plan: MotionPlan, shots: MotionShot[], clipsById: Rec
     ...(plan.notes ? [``, `Plan notes: ${plan.notes}`] : []),
     ``,
     `Build each shot below as its own composition, render it, run QA, and save the Shot Cards to \`motion/style/projects/\`. Never invent figures: anything unsourced shows [SOURCE NEEDED].`,
+    ...(opts.origin ? [``, `**See the reference clips:** open ${opts.origin}/motion/claude?plan=${plan.id} with Claude in Chrome (signed in). It shows each shot's reference recordings and frame sheets (frame numbers at 30 fps) and has a Built button per shot.`] : []),
   ]
   picked.forEach((s) => {
     const n = shots.indexOf(s) + 1

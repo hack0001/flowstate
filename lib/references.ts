@@ -36,6 +36,10 @@ export type ReferenceClip = {
   tags: string[]
   notes: string | null
   still_path: string | null
+  frame_sheets?: string[] | null      // JPEG contact sheets for Claude (migration 073)
+  recording_path?: string | null      // WebM recording of the clip
+  frames_fps?: number | null
+  frames_count?: number | null
   created_at: string
 }
 
@@ -80,7 +84,7 @@ export async function updateReference(id: string, patch: Partial<MotionReference
 }
 
 export async function deleteReference(ref: MotionReference, clips: ReferenceClip[]) {
-  const paths = [ref.storage_path, ...clips.map(c => c.still_path)].filter(Boolean) as string[]
+  const paths = [ref.storage_path, ...clips.flatMap(c => [c.still_path, c.recording_path, ...(c.frame_sheets ?? [])])].filter(Boolean) as string[]
   if (paths.length) await supabase.storage.from(REF_BUCKET).remove(paths)
   const { error } = await supabase.from('motion_references').delete().eq('id', ref.id)
   return { error: error ? explain(error.message) : null }
@@ -135,7 +139,7 @@ export async function listClips(referenceId?: string) {
   return { clips: (data as ReferenceClip[]) ?? [], error: error ? explain(error.message) : null }
 }
 
-export async function saveClip(row: Omit<ReferenceClip, 'id' | 'created_at' | 'still_path'> & { id?: string }, still?: Blob | null) {
+export async function saveClip(row: Omit<ReferenceClip, 'id' | 'created_at' | 'still_path' | 'frame_sheets' | 'recording_path' | 'frames_fps' | 'frames_count'> & { id?: string }, still?: Blob | null) {
   let still_path: string | undefined
   if (still) {
     const p = `stills/${crypto.randomUUID()}.jpg`
@@ -152,7 +156,8 @@ export async function saveClip(row: Omit<ReferenceClip, 'id' | 'created_at' | 's
 }
 
 export async function deleteClip(clip: ReferenceClip) {
-  if (clip.still_path) await supabase.storage.from(REF_BUCKET).remove([clip.still_path])
+  const files = [clip.still_path, clip.recording_path, ...(clip.frame_sheets ?? [])].filter(Boolean) as string[]
+  if (files.length) await supabase.storage.from(REF_BUCKET).remove(files)
   const { error } = await supabase.from('motion_reference_clips').delete().eq('id', clip.id)
   return { error: error ? explain(error.message) : null }
 }
@@ -196,4 +201,32 @@ export function recreationBrief(opts: {
   }
   lines.push(``, `## Current scene content`, '```json', JSON.stringify(opts.sceneContent, null, 2), '```')
   return lines.join('\n')
+}
+
+/**
+ * Store a clip's frame sheets (and optional recording) and link them to the clip.
+ * Replaces any earlier sheets/recording for that clip.
+ */
+export async function saveClipFrames(clip: ReferenceClip, sheets: Blob[], fps: number, count: number, recording?: Blob | null) {
+  const old = [...(clip.frame_sheets ?? []), ...(recording && clip.recording_path ? [clip.recording_path] : [])]
+  const stamp = Date.now()
+  const paths: string[] = []
+  for (let i = 0; i < sheets.length; i++) {
+    const p = `clips/${clip.id}/sheet-${stamp}-${i + 1}.jpg`
+    const { error } = await supabase.storage.from(REF_BUCKET).upload(p, sheets[i], { contentType: 'image/jpeg' })
+    if (error) return { error: explain(error.message) }
+    paths.push(p)
+  }
+  let recording_path: string | undefined
+  if (recording && recording.size) {
+    const p = `clips/${clip.id}/recording-${stamp}.webm`
+    const { error } = await supabase.storage.from(REF_BUCKET).upload(p, recording, { contentType: 'video/webm' })
+    if (error) return { error: explain(error.message) }
+    recording_path = p
+  }
+  const patch = { frame_sheets: paths, frames_fps: fps, frames_count: count, ...(recording_path ? { recording_path } : {}) }
+  const { error } = await supabase.from('motion_reference_clips').update(patch).eq('id', clip.id)
+  if (error) return { error: /frame_sheets|recording_path|frames_fps/.test(error.message) ? 'Run supabase/migrations/073_clip_frames.sql in the Supabase SQL editor to store clip frames.' : explain(error.message) }
+  if (old.length) await supabase.storage.from(REF_BUCKET).remove(old)
+  return { error: null, patch }
 }
