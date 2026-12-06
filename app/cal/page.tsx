@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation'
 import { planOrganise } from '@/lib/organiseDay'
 import { normaliseUrl } from '@/lib/links'
 import { LinkRow } from '@/components/calendar/LinkRow'
+import { Spinner } from '@/components/Spinner'
 import { supabase } from '@/lib/supabase'
 import { C } from '@/lib/theme'
 import { type Reminder, type ReminderRecurrence, reminderOccursOn } from '@/lib/reminders'
@@ -53,6 +54,12 @@ export default function CalPage() {
   const [layers, setLayers] = useState<LayerInfo[]>([])
   const [layerOff, setLayerOff] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
+  // Which date each source has finished loading for. Until all three match the selected day we show a spinner,
+  // never the previous day's items.
+  const [tasksFor, setTasksFor] = useState<string | null>(null)
+  const [gcalFor, setGcalFor] = useState<string | null>(null)
+  const [layersFor, setLayersFor] = useState<string | null>(null)
+  const dateRef = useRef(todayStr)
   const [err, setErr] = useState<string | null>(null)
   const [sheet, setSheet] = useState<Item | 'new' | null>(null)
   const [showLayers, setShowLayers] = useState(false)
@@ -100,7 +107,9 @@ export default function CalPage() {
   const load = useCallback(async () => {
     setLoading(true); setErr(null)
     const { data } = await supabase.from('master_tasks').select('*').eq('due_date', date).neq('archived', true).order('is_frog', { ascending: false }).order('created_at')
+    if (dateRef.current !== date) return   // you've already moved to another day: drop this answer
     setTasks((data ?? []) as Task[])
+    setTasksFor(date)
     const tk = await supabase.from('calendar_ticks').select('item_key').eq('tick_date', date)
     if (!tk.error) setTicked(prev => [...prev.filter(x => !x.startsWith(date + '|')), ...(tk.data ?? []).map(r => date + '|' + (r.item_key as string))])
     if (date === todayStr) {
@@ -109,6 +118,8 @@ export default function CalPage() {
     } else setOverdue([])
     setLoading(false)
   }, [date, todayStr])
+  // Changing day: clear everything that belonged to the old day straight away.
+  useEffect(() => { dateRef.current = date; setTasks([]); setOverdue([]); setLayerEv([]); setGcal([]) }, [date])
   useEffect(() => { load() }, [load])
 
   // Keep the day fresh without a manual reload: whenever the app comes back to the front, and every 2 minutes while open.
@@ -120,24 +131,25 @@ export default function CalPage() {
     const id = setInterval(go, 120000)
     return () => { document.removeEventListener('visibilitychange', go); window.removeEventListener('focus', go); clearInterval(id) }
   }, [load, loadRH])
-  useEffect(() => { setGcal([]) }, [date])
   useEffect(() => {
     let cancelled = false
     fetch(`/api/gcal?from=${date}&to=${date}`).then(async r => ({ ok: r.ok, status: r.status, b: await r.json().catch(() => ({})) as { events?: GEvent[]; error?: string } }))
-      .then(({ ok, status, b }) => { if (cancelled) return; if (status === 401) { window.location.replace('/login?next=/cal'); return } if (ok) setGcal(b.events ?? []); else setErr('Google Calendar: ' + (b.error ?? 'unavailable')) })
-      .catch(() => { /* offline: keep going with FlowState data */ })
+      .then(({ ok, status, b }) => { if (cancelled) return; if (status === 401) { window.location.replace('/login?next=/cal'); return } setGcalFor(date); if (ok) setGcal(b.events ?? []); else setErr('Google Calendar: ' + (b.error ?? 'unavailable')) })
+      .catch(() => { if (!cancelled) setGcalFor(date) })   // offline: carry on with FlowState data
     return () => { cancelled = true }
   }, [date, refreshKey])
   useEffect(() => {
-    if (!layersOn) { setLayerEv([]); return }
+    if (!layersOn) { setLayerEv([]); setLayersFor(date); return }
     let cancelled = false
     fetch(`/api/calendar-layers?from=${date}&to=${date}&layers=${encodeURIComponent(layersOn)}`).then(r => r.json())
-      .then((d: { events?: GEvent[] }) => { if (!cancelled) setLayerEv(d.events ?? []) }).catch(() => { /* ignore */ })
+      .then((d: { events?: GEvent[] }) => { if (!cancelled) { setLayerEv(d.events ?? []); setLayersFor(date) } }).catch(() => { if (!cancelled) setLayersFor(date) })
     return () => { cancelled = true }
   }, [date, layersOn, refreshKey])
 
   // ---- build the day's list ----
+  const ready = tasksFor === date && gcalFor === date && layersFor === date
   const { allDay, timed, anytime, doneItems } = useMemo(() => {
+    if (!ready) return { allDay: [] as Item[], timed: [] as Item[], anytime: [] as Item[], doneItems: [] as Item[] }
     const dow = parseDate(date).getDay()
     const items: Item[] = []
     for (const t of tasks) {
@@ -163,7 +175,7 @@ export default function CalPage() {
       anytime: live.filter(i => !i.allDay && i.start === null),
       doneItems: items.filter(i => i.done),
     }
-  }, [date, tasks, reminders, habits, gcal, layerEv, layers, ticked])
+  }, [date, tasks, reminders, habits, gcal, layerEv, layers, ticked, ready])
 
   // ---- now line / next up ----
   const [nowMin, setNowMin] = useState(() => { const n = new Date(); return n.getHours() * 60 + n.getMinutes() })
@@ -314,7 +326,7 @@ export default function CalPage() {
           }}
           style={{ minHeight: '60vh' }}
         >
-          {overdue.length > 0 && date === todayStr && (
+          {ready && overdue.length > 0 && date === todayStr && (
             <div style={{ marginBottom: '0.8rem', border: '1px solid ' + C.red + '55', borderRadius: '0.8rem', background: C.red + '0d' }}>
               <button onClick={() => setShowOverdue(v => !v)} style={{ width: '100%', display: 'flex', justifyContent: 'space-between', padding: '0.6rem 0.75rem', background: 'transparent', border: 'none', color: C.red, fontWeight: 800, fontSize: '0.82rem', fontFamily: 'inherit', cursor: 'pointer' }}>
                 <span>Overdue ({overdue.length})</span><span>{showOverdue ? '▾' : '▸'}</span>
@@ -334,7 +346,7 @@ export default function CalPage() {
             </div>
           )}
 
-          {loading && tasks.length === 0 && <p style={{ color: C.muted, fontSize: '0.85rem' }}>Loading…</p>}
+          {!ready && <Spinner label="Loading this day…" />}
           {allDay.map(i => <Row key={i.key} i={i} />)}
           {timed.map((i, idx) => (
             <div key={i.key}>
@@ -344,7 +356,7 @@ export default function CalPage() {
           ))}
           {anytime.length > 0 && <div style={{ fontSize: '0.7rem', letterSpacing: '0.08em', color: C.muted, fontWeight: 800, margin: '0.9rem 0 0.4rem' }}>ANYTIME</div>}
           {anytime.map(i => <Row key={i.key} i={i} />)}
-          {!loading && allDay.length + timed.length + anytime.length === 0 && <p style={{ color: C.muted, textAlign: 'center', marginTop: '3rem' }}>Nothing planned. Tap + to add something.</p>}
+          {ready && allDay.length + timed.length + anytime.length === 0 && <p style={{ color: C.muted, textAlign: 'center', marginTop: '3rem' }}>Nothing planned. Tap + to add something.</p>}
           {doneItems.length > 0 && (
             <>
               <button onClick={() => setShowDone(v => !v)} style={{ ...btn(), marginTop: '0.8rem', fontSize: '0.74rem', color: C.sec }}>{showDone ? 'Hide' : 'Show'} done ({doneItems.length})</button>

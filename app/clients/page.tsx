@@ -5,6 +5,7 @@ import { ChevronLeft, Plus, LayoutGrid, List, Upload, Search, ArrowRight } from 
 import { C } from '@/lib/theme'
 import { type Client, CLIENT_STAGES, LOST_STAGE, CLOSED_STAGES, fetchClients, updateClient, defaultFollowUp, stageColor, daysSince, money, isDue, todayStr } from '@/lib/clients'
 import { ClientModal } from '@/components/clients/ClientModal'
+import { Spinner } from '@/components/Spinner'
 import { ImportModal } from '@/components/clients/ImportModal'
 
 // Client pipeline: prospective clients for website builds / redesigns, from first email through to launch.
@@ -121,7 +122,7 @@ export default function ClientsPage() {
         {stat('Chase now', String(due.length), due.length ? 'due or overdue' : 'all caught up', due.length ? C.red : C.green, due.length ? () => { setQ(''); setView('list') } : undefined)}
       </div>
 
-      {loading ? <p style={{ color: C.muted }}>Loading…</p> : view === 'board' ? (
+      {loading ? <Spinner label="Loading clients…" /> : view === 'board' ? (
         <div style={{ display: 'flex', gap: '0.6rem', overflowX: 'auto', paddingBottom: '0.8rem', alignItems: 'flex-start' }}>
           {boardStages.map(s => {
             const list = shown.filter(c => c.stage === s.key)

@@ -23,6 +23,11 @@ function authorised(req: NextRequest): boolean {
 }
 const hhmm = (m: number) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0')
 
+// Remember each run (see 073_notify_log.sql) so a missing notification can be traced; never allowed to break the run.
+async function logRun(mode: string, ok: boolean, detail: string) {
+  try { await createSupabaseServiceClient().from('notify_log').insert({ mode, ok, detail: detail.slice(0, 400) }) } catch { /* table may not exist yet */ }
+}
+
 export async function GET(req: NextRequest) {
   // Vercel Cron sends the bearer secret; you can also test by opening the URL while logged in to FlowState.
   if (!authorised(req)) {
@@ -32,7 +37,7 @@ export async function GET(req: NextRequest) {
   const topic = process.env.NTFY_TOPIC
   const chatHook = process.env.GOOGLE_CHAT_WEBHOOK
   const dry = req.nextUrl.searchParams.get('dry') === '1'
-  if (!topic && !chatHook && !dry) return NextResponse.json({ error: 'Set NTFY_TOPIC and/or GOOGLE_CHAT_WEBHOOK' }, { status: 500 })
+  if (!topic && !chatHook && !dry) { await logRun(req.nextUrl.searchParams.get('mode') ?? 'morning', false, 'NTFY_TOPIC not set'); return NextResponse.json({ error: 'Set NTFY_TOPIC and/or GOOGLE_CHAT_WEBHOOK' }, { status: 500 }) }
 
   try {
   // morning = this morning (before 12:00) plus anything with no time; afternoon = the rest of today (12:00 onwards);
@@ -95,7 +100,7 @@ export async function GET(req: NextRequest) {
   if (chase.length) { lines.push('', '📧 CHASE (' + chase.length + ')', ...chase) }
   if (partTasks.length) { lines.push('', 'TASKS (' + partTasks.length + ')'); for (const t of partTasks) lines.push((t.is_frog ? '🐸 ' : '• ') + (t.start_time ? t.start_time.slice(0, 5) + ' ' : '') + t.title) }
   // The afternoon push only goes out when there is something left to say (a manual test with force=1 always sends).
-  if (afternoon && !lines.length && !force && !dry) return NextResponse.json({ ok: true, skipped: 'nothing left this afternoon' })
+  if (afternoon && !lines.length && !force && !dry) { await logRun('afternoon', true, 'skipped: nothing left this afternoon'); return NextResponse.json({ ok: true, skipped: 'nothing left this afternoon' }) }
   if (!lines.length) lines.push(evening ? 'Nothing scheduled tomorrow.' : afternoon ? 'Nothing left this afternoon.' : 'Nothing scheduled this morning.')
   if (problems.length) lines.push('', '(Could not read: ' + problems.join('; ') + ')')
   const text = lines.join('\n')
@@ -122,9 +127,11 @@ export async function GET(req: NextRequest) {
     ;(res.ok ? sent : failed).push('google-chat ' + res.status)
   }
   console.log('[summary]', mode ?? 'morning', today, 'sent:', sent.join(',') || '-', 'failed:', failed.join(',') || '-')
+  if (!dry) await logRun(mode ?? 'morning', sent.length > 0, (sent.length ? 'sent ' + sent.join(',') : 'FAILED ' + failed.join(',')) + (problems.length ? ' | unread: ' + problems.join('; ') : '') + ' | ' + checked)
   if (failed.length && !sent.length) return NextResponse.json({ error: failed.join(', ') }, { status: 502 })
   return NextResponse.json({ ok: true, sent, failed, text, checked })
   } catch (e) {
+    await logRun(req.nextUrl.searchParams.get('mode') ?? 'morning', false, 'CRASHED ' + (e instanceof Error ? e.message : 'unknown'))
     return NextResponse.json({ error: 'Summary crashed: ' + (e instanceof Error ? e.message : 'unknown') }, { status: 500 })
   }
 }

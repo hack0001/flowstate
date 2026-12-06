@@ -45,7 +45,8 @@ export async function GET(req: NextRequest) {
       } catch (e) { icloud.error = e instanceof Error ? e.message : 'failed' }
     }
     const e = process.env
-    const notify = { NTFY_TOPIC: !!e.NTFY_TOPIC, NTFY_TOKEN: !!e.NTFY_TOKEN, CRON_SECRET: !!e.CRON_SECRET, GOOGLE_CHAT_WEBHOOK: !!e.GOOGLE_CHAT_WEBHOOK, vercelEnv: e.VERCEL_ENV ?? null }
+    const { data: runRows } = await auth.supabase.from('notify_log').select('at,mode,ok,detail').order('at', { ascending: false }).limit(8)
+    const notify = { runs: (runRows ?? []).map(r => (r.ok ? 'OK  ' : 'FAIL') + ' ' + new Date(r.at as string).toLocaleString('en-GB', { timeZone: 'Europe/London', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ' ' + r.mode + ': ' + (r.detail ?? '')), NTFY_TOPIC: !!e.NTFY_TOPIC, NTFY_TOKEN: !!e.NTFY_TOKEN, CRON_SECRET: !!e.CRON_SECRET, GOOGLE_CHAT_WEBHOOK: !!e.GOOGLE_CHAT_WEBHOOK, vercelEnv: e.VERCEL_ENV ?? null }
     return NextResponse.json({ ...out, icloud, notify })
   }
   const search = q.get('search')?.trim()
