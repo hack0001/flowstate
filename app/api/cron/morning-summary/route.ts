@@ -118,7 +118,7 @@ export async function GET(req: NextRequest) {
         method: 'POST', body: text,
         headers: { ...(token ? { Authorization: 'Bearer ' + token.trim() } : {}), Title: title.replace(/[^\x20-\x7e]/g, ''), Priority: 'default', Tags: 'sunny' },
       })
-      ;(res.ok ? sent : failed).push('ntfy ' + res.status + (res.ok ? '' : ' ' + (await res.text()).slice(0, 120)))
+      ;(res.ok ? sent : failed).push('ntfy ' + res.status + (res.ok ? '' : ' ' + (await res.text()).slice(0, 120) + (res.status === 401 || res.status === 403 ? ' -> NTFY_TOKEN is wrong, expired, or has no access to this topic (ntfy.sh > Account > Access tokens)' : '')))
     } catch (e) { failed.push('ntfy error: ' + (e instanceof Error ? e.message : 'unknown')) }
   }
   // Google Chat: a Space's incoming webhook (Space name -> Apps & integrations -> Webhooks). Private to the space's members.
