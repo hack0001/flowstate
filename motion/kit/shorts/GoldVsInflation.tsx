@@ -59,6 +59,8 @@ export const GoldVsInflation: React.FC = () => {
   const yr = yearAt(f);
   const yi = Math.floor(yr + 1e-6);
   const row = ROWS[Math.min(ROWS.length - 1, yi - Y0)];
+  // Counters roll continuously between yearly figures (they hit each real figure exactly as its year arrives).
+  const live = {gold: valAt(yr, 'gold'), infl: valAt(yr, 'infl')};
 
   // Chart: x spans start → current year, y rescales to the visible max (smoothed by using the running max).
   const pts = ROWS.filter(r => r.y <= yr);
@@ -76,7 +78,7 @@ export const GoldVsInflation: React.FC = () => {
 
   const end = interpolate(f, [T_CARD, T_CARD + 14], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.bezier(0.16, 1, 0.3, 1)});
   const goldX = ROWS[ROWS.length - 1].gold / ROWS[0].gold, priceX = ROWS[ROWS.length - 1].infl / ROWS[0].infl;
-  const hot = row.gold >= row.infl; // gold ahead of inflation?
+  const hot = live.gold >= live.infl; // gold ahead of inflation?
 
   return (
     <AbsoluteFill style={{background: BRAND.base, fontFamily: F.inter, color: BRAND.text}}>
@@ -91,21 +93,21 @@ export const GoldVsInflation: React.FC = () => {
 
       {/* Counter */}
       <div style={{position: 'absolute', top: 520, width: W, textAlign: 'center', ...settle(f, 8)}}>
-        <div style={{fontSize: 210, fontWeight: 900, color: BRAND.gold, lineHeight: 1, fontVariantNumeric: 'tabular-nums', letterSpacing: '-0.02em'}}>{money(row.gold)}</div>
+        <div style={{fontSize: 210, fontWeight: 900, color: BRAND.gold, lineHeight: 1, fontVariantNumeric: 'tabular-nums', letterSpacing: '-0.02em'}}>{money(live.gold)}</div>
         <div style={{fontSize: 64, fontWeight: 800, marginTop: 6, fontVariantNumeric: 'tabular-nums'}}>{yi}</div>
       </div>
 
       {/* Inflation comparison */}
       <div style={{position: 'absolute', top: 868, width: W, display: 'flex', justifyContent: 'center', gap: 18, alignItems: 'baseline', ...settle(f, 14)}}>
         <span style={{fontSize: 34, fontWeight: 600, opacity: 0.6}}>same $18.92 with inflation:</span>
-        <span style={{fontSize: 54, fontWeight: 800, fontVariantNumeric: 'tabular-nums'}}>{money(row.infl)}</span>
+        <span style={{fontSize: 54, fontWeight: 800, fontVariantNumeric: 'tabular-nums'}}>{money(live.infl)}</span>
       </div>
 
       {/* Live multipliers since 1913 */}
       <div style={{position: 'absolute', top: 936, width: W, textAlign: 'center', fontSize: 30, fontWeight: 700, fontVariantNumeric: 'tabular-nums', opacity: interpolate(f, [40, 52], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}) * (1 - end)}}>
-        <span style={{color: BRAND.gold}}>gold ×{(row.gold / ROWS[0].gold).toFixed(row.gold / ROWS[0].gold < 10 ? 1 : 0)}</span>
+        <span style={{color: BRAND.gold}}>gold ×{(live.gold / ROWS[0].gold).toFixed(live.gold / ROWS[0].gold < 10 ? 1 : 0)}</span>
         <span style={{opacity: 0.4}}>{'  ·  '}</span>
-        <span style={{opacity: 0.8}}>prices ×{(row.infl / ROWS[0].infl).toFixed(row.infl / ROWS[0].infl < 10 ? 1 : 0)}</span>
+        <span style={{opacity: 0.8}}>prices ×{(live.infl / ROWS[0].infl).toFixed(live.infl / ROWS[0].infl < 10 ? 1 : 0)}</span>
       </div>
 
       {/* Chart */}
