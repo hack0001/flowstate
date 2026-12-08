@@ -1,6 +1,6 @@
 // Short: "What 1 oz of gold cost every year, since the Fed began (1913–2026)" vs inflation.
 // Format follows the "price every year" reference Short (counter + year + chart that keeps rescaling,
-// event tags, multiplier end card), restyled in the SoundMoney brand. 1080x1920, 30 fps, 900 f.
+// event tags, multiplier end card), restyled in the SoundMoney brand. 1080x1920, 30 fps, 2700 f (90 s).
 // Figures: ./goldVsInflation.data.json (sources inside). Nothing on screen is estimated.
 import React from 'react';
 import {AbsoluteFill, interpolate, useCurrentFrame, Easing} from 'remotion';
@@ -8,17 +8,18 @@ import {BRAND} from '../../system/brand';
 import {ensureFonts, F} from '../../system/fonts';
 import data from './goldVsInflation.data.json';
 
-export const GOLD_SHORT_LEN = 900;
+export const GOLD_SHORT_LEN = 2700;
 type Row = {y: number; gold: number; infl: number};
 const ROWS = data.rows as Row[];
 const Y0 = ROWS[0].y, Y1 = ROWS[ROWS.length - 1].y;
 
-// Year timeline: flat-ish pegged era runs faster, the post-1971 era slower; end card from 822.
-const T_START = 36, T_1971 = 300, T_END = 816;
+// Year timeline: 1913–1971 at the original 30 s pace (4.55 f/yr); 1971–2026 gets the extra minute (~42 f/yr).
+const T_START = 36, T_1971 = 300, T_END = 2600, T_CARD = 2606;
 const yearAt = (f: number) =>
   f <= T_1971
     ? interpolate(f, [T_START, T_1971], [Y0, 1971], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'})
-    : interpolate(f, [T_1971, T_END], [1971, Y1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.bezier(0.3, 0, 0.6, 1)});
+    : interpolate(f, [T_1971, T_END], [1971, Y1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
+const frameAt = (y: number) => y <= 1971 ? T_START + ((y - Y0) / (1971 - Y0)) * (T_1971 - T_START) : T_1971 + ((y - 1971) / (Y1 - 1971)) * (T_END - T_1971);
 
 const valAt = (yr: number, k: 'gold' | 'infl') => {
   const i = Math.min(ROWS.length - 1, Math.max(0, Math.floor(yr - Y0)));
@@ -29,16 +30,22 @@ const money = (v: number) =>
   v < 100 ? `$${v.toFixed(2)}` : `$${Math.round(v).toLocaleString('en-US')}`;
 
 // Event tags (≤ 6 words), shown when the run reaches the year.
-const EVENTS: {y: number; text: string}[] = [
-  {y: 1934, text: 'PRICE FIXED AT $35 BY LAW'},
-  {y: 1971, text: 'GOLD WINDOW CLOSED'},
-  {y: 1980, text: 'NEW RECORD'},
-  {y: 2011, text: 'AFTER THE FINANCIAL CRISIS'},
-  {y: 2026, text: 'RECORD YEAR'},
+// d = how many years the tag stays up; red = a policy moment, gold = a market moment.
+const EVENTS: {y: number; text: string; d: number; red?: boolean}[] = [
+  {y: 1934, text: 'PRICE FIXED AT $35 BY LAW', d: 9, red: true},
+  {y: 1971, text: 'GOLD WINDOW CLOSED', d: 2.5, red: true},
+  {y: 1974, text: 'AMERICANS CAN OWN GOLD AGAIN', d: 3, red: true},
+  {y: 1980, text: 'NEW RECORD', d: 3},
+  {y: 1999, text: 'LOWEST SINCE 1978', d: 3},
+  {y: 2008, text: 'FINANCIAL CRISIS', d: 2.5},
+  {y: 2011, text: 'NEW RECORD', d: 2.5},
+  {y: 2020, text: 'PANDEMIC · NEW RECORD', d: 3},
+  {y: 2025, text: '+44% IN ONE YEAR', d: 1},
+  {y: 2026, text: 'RECORD YEAR', d: 99},
 ];
 
 const W = 1080;
-const CH = {x: 70, y: 1010, w: 880, h: 470}; // chart box (kept clear of the Shorts UI on the right/bottom)
+const CH = {x: 70, y: 1070, w: 880, h: 450}; // chart box (kept clear of the Shorts UI on the right/bottom)
 
 const settle = (f: number, at: number) => ({
   opacity: interpolate(f, [at, at + 4], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}),
@@ -63,10 +70,10 @@ export const GoldVsInflation: React.FC = () => {
   const path = (k: 'gold' | 'infl') => series.map((r, i) => `${i ? 'L' : 'M'}${X(r.y).toFixed(1)},${Y(r[k]).toFixed(1)}`).join(' ');
   const area = `${path('gold')} L${X(yr).toFixed(1)},${CH.y + CH.h} L${CH.x},${CH.y + CH.h} Z`;
 
-  const ev = [...EVENTS].reverse().find(e => yr >= e.y && yr < e.y + (e.y === 2026 ? 99 : e.y === 1934 ? 9 : 7));
-  const evStart = ev ? (ev.y <= 1971 ? T_START + ((ev.y - Y0) / (1971 - Y0)) * (T_1971 - T_START) : 0) : 0;
+  const ev = [...EVENTS].reverse().find(e => yr >= e.y && yr < e.y + e.d);
+  const evStart = ev ? frameAt(ev.y) : 0;
 
-  const end = interpolate(f, [822, 836], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.bezier(0.16, 1, 0.3, 1)});
+  const end = interpolate(f, [T_CARD, T_CARD + 14], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.bezier(0.16, 1, 0.3, 1)});
   const goldX = ROWS[ROWS.length - 1].gold / ROWS[0].gold, priceX = ROWS[ROWS.length - 1].infl / ROWS[0].infl;
   const hot = row.gold >= row.infl; // gold ahead of inflation?
 
@@ -93,6 +100,13 @@ export const GoldVsInflation: React.FC = () => {
         <span style={{fontSize: 54, fontWeight: 800, fontVariantNumeric: 'tabular-nums'}}>{money(row.infl)}</span>
       </div>
 
+      {/* Live multipliers since 1913 */}
+      <div style={{position: 'absolute', top: 936, width: W, textAlign: 'center', fontSize: 30, fontWeight: 700, fontVariantNumeric: 'tabular-nums', opacity: interpolate(f, [40, 52], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}) * (1 - end)}}>
+        <span style={{color: BRAND.gold}}>gold ×{(row.gold / ROWS[0].gold).toFixed(row.gold / ROWS[0].gold < 10 ? 1 : 0)}</span>
+        <span style={{opacity: 0.4}}>{'  ·  '}</span>
+        <span style={{opacity: 0.8}}>prices ×{(row.infl / ROWS[0].infl).toFixed(row.infl / ROWS[0].infl < 10 ? 1 : 0)}</span>
+      </div>
+
       {/* Chart */}
       <svg width={W} height={1920} style={{position: 'absolute', inset: 0, opacity: interpolate(f, [18, 30], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}) * (1 - end * 0.65)}}>
         <line x1={CH.x} x2={CH.x + CH.w} y1={CH.y + CH.h} y2={CH.y + CH.h} stroke={BRAND.text} strokeOpacity={0.18} strokeWidth={2} />
@@ -113,7 +127,7 @@ export const GoldVsInflation: React.FC = () => {
       {ev && end < 1 && (
         <div style={{position: 'absolute', top: CH.y + 10, left: 0, width: W, display: 'flex', justifyContent: 'center', opacity: 1 - end}}>
           <div style={{
-            background: ev.y === 1934 || ev.y === 1971 ? BRAND.red : BRAND.gold, color: BRAND.base, fontWeight: 900, fontSize: 36,
+            background: ev.red ? BRAND.red : BRAND.gold, color: BRAND.base, fontWeight: 900, fontSize: 36,
             padding: '10px 22px', borderRadius: 10, transform: `rotate(-3deg) scale(${interpolate(f - evStart, [0, 5], [1.25, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'})})`,
           }}>{ev.y} · {ev.text}</div>
         </div>
@@ -127,7 +141,7 @@ export const GoldVsInflation: React.FC = () => {
       </div>
 
       {/* Source */}
-      <div style={{position: 'absolute', top: 1520, left: CH.x, width: CH.w, fontFamily: F.plex, fontSize: 21, lineHeight: 1.45, opacity: 0.45}}>
+      <div style={{position: 'absolute', top: 1560, left: CH.x, width: CH.w, fontFamily: F.plex, fontSize: 21, lineHeight: 1.45, opacity: 0.45}}>
         Gold: London price, yearly average, USD/oz. Prices: US CPI-U (BLS). 2026 = Jan–Nov.
       </div>
     </AbsoluteFill>
