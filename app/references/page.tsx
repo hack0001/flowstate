@@ -5,6 +5,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { useRouter, useSearchParams } from 'next/navigation'
 import { ChevronLeft, Plus, Upload, Youtube, Trash2, Scissors, Play, Repeat, X, Search, Film, Library, Link2, Clapperboard, Images } from 'lucide-react'
 import { framesFromVideo, recordRegion, makeSheets } from '@/lib/clipFrames'
+import { decodeAudio, analyse, audioSheet } from '@/lib/clipAudio'
 import { RefPlayer, type RefPlayerHandle } from '@/components/motion/RefPlayer'
 import {
   CLIP_TAGS, listReferences, addReference, updateReference, deleteReference, uploadReferenceFile, signedUrls,
@@ -174,6 +175,7 @@ function ReferenceBank() {
   const [clipLabel, setClipLabel] = useState('')
   const [clipTags, setClipTags] = useState<string[]>([])
   const [clipNotes, setClipNotes] = useState('')
+  const [clipAudio, setClipAudio] = useState('')
   const [editId, setEditId] = useState<string | undefined>()
   const [saving, setSaving] = useState(false)
   const [flash, setFlash] = useState<string | null>(null)
@@ -191,7 +193,7 @@ function ReferenceBank() {
   const load = useCallback(async () => {
     const [{ references, error }, { clips, error: e2 }] = await Promise.all([listReferences(), listClips()])
     setRefs(references); setClips(clips); setErr(error ?? e2)
-    const u = await signedUrls([...references.map(r => r.storage_path ?? ''), ...clips.flatMap(c => [c.still_path ?? '', c.recording_path ?? '', ...(c.frame_sheets ?? [])])])
+    const u = await signedUrls([...references.map(r => r.storage_path ?? ''), ...clips.flatMap(c => [c.still_path ?? '', c.recording_path ?? '', c.audio_sheet_path ?? '', ...(c.frame_sheets ?? [])])])
     setUrls(u)
   }, [])
   useEffect(() => { load() }, [load])
@@ -207,7 +209,7 @@ function ReferenceBank() {
   const selClips = useMemo(() => clips.filter(c => c.reference_id === selId).sort((a, b) => a.start_s - b.start_s), [clips, selId])
   const clipCount = (id: string) => clips.filter(c => c.reference_id === id).length
 
-  const resetMark = () => { setInS(null); setOutS(null); setClipLabel(''); setClipTags([]); setClipNotes(''); setEditId(undefined); setLoop(null) }
+  const resetMark = () => { setInS(null); setOutS(null); setClipLabel(''); setClipTags([]); setClipNotes(''); setClipAudio(''); setEditId(undefined); setLoop(null) }
   const open = (id: string, clip?: ReferenceClip) => {
     const draft = !editId && (clipLabel.trim() || clipNotes.trim() || clipTags.length || inS !== null)
     if (draft && id !== selId && !window.confirm('You have a clip you haven\'t saved yet. Leave it and open the other video?')) return
@@ -239,7 +241,7 @@ function ReferenceBank() {
     }
     const { clip, error } = await saveClip({
       id: editId, reference_id: sel.id, label: clipLabel.trim() || `${clipTags[0] ?? 'Clip'} at ${fmtTime(a)}`,
-      start_s: +a.toFixed(3), end_s: +b.toFixed(3), tags: clipTags, notes: clipNotes.trim() || null,
+      start_s: +a.toFixed(3), end_s: +b.toFixed(3), tags: clipTags, notes: clipNotes.trim() || null, audio_notes: clipAudio.trim() || null,
     }, still)
     setSaving(false)
     if (error || !clip) { setErr('Clip not saved: ' + (error ?? 'unknown error')); return }
@@ -257,13 +259,13 @@ function ReferenceBank() {
     if (!p) return
     setErr(null); setLoop(null)
     try {
-      let frames, fps, recording: Blob | null = null
+      let frames, fps, recording: Blob | null = null, hasAudio = false
       if (sel.source === 'youtube') {
         const box = p.box(); if (!box) throw new Error('Player not ready yet.')
         setFraming({ id: c.id, pct: 0, msg: 'Choose “This tab” and Share — recording the clip…' })
         const r = await recordRegion(box, c.start_s, c.end_s, { seek: p.seek, play: p.play, pause: p.pause, getTime: p.getTime },
           pct => setFraming({ id: c.id, pct, msg: 'Recording…' }))
-        frames = r.frames; fps = r.fps; recording = r.recording
+        frames = r.frames; fps = r.fps; recording = r.recording; hasAudio = r.hasAudio
       } else {
         const v = p.videoEl(); if (!v) throw new Error('Video not loaded yet.')
         setFraming({ id: c.id, pct: 0, msg: 'Reading frames…' })
@@ -273,9 +275,20 @@ function ReferenceBank() {
       if (!frames.length) throw new Error('No frames were captured. Try again with the video visible on screen.')
       setFraming({ id: c.id, pct: 1, msg: 'Saving frames…' })
       const sheets = await makeSheets(frames, c.start_s, `${c.label} · ${sel.title}`)
-      const { error } = await saveClipFrames(c, sheets, fps, frames.length, recording)
+      // Audio: decode the recording (YouTube) or the uploaded file's segment, then draw the audio sheet.
+      setFraming({ id: c.id, pct: 1, msg: 'Reading the audio…' })
+      let audio: { sheet: Blob | null; bpm: number | null; onsets: number[]; hasAudio: boolean } | null = null
+      const src = recording ?? (sel.storage_path ? urls[sel.storage_path] : null)
+      if (src) {
+        const buf = recording ? await decodeAudio(recording) : await decodeAudio(src, c.start_s, c.end_s)
+        if (buf) {
+          const a = analyse(buf)
+          audio = { sheet: await audioSheet(buf, a, `${c.label} · ${sel.title}`), bpm: a.bpm, onsets: a.onsets, hasAudio: !a.silent }
+        } else audio = { sheet: null, bpm: null, onsets: [], hasAudio: recording ? hasAudio : false }
+      }
+      const { error } = await saveClipFrames(c, sheets, fps, frames.length, recording, audio)
       if (error) throw new Error(error)
-      setFlash(`Claude can now see "${c.label}": ${frames.length} frames${recording ? ' + recording' : ''}.`); setTimeout(() => setFlash(null), 5000)
+      setFlash(`Claude can now see "${c.label}": ${frames.length} frames${recording ? ' + recording' : ''}${audio?.hasAudio ? ` + audio (${audio.onsets.length} hits${audio.bpm ? `, ~${audio.bpm} BPM` : ''})` : recording ? ' (no sound captured — tick “Also share tab audio” next time)' : ''}.`); setTimeout(() => setFlash(null), 5000)
       load()
     } catch (e) {
       const m = e instanceof Error ? e.message : String(e)
@@ -284,7 +297,7 @@ function ReferenceBank() {
   }
 
   const edit = (c: ReferenceClip) => {
-    setEditId(c.id); setInS(c.start_s); setOutS(c.end_s); setClipLabel(c.label); setClipTags(c.tags); setClipNotes(c.notes ?? '')
+    setEditId(c.id); setInS(c.start_s); setOutS(c.end_s); setClipLabel(c.label); setClipTags(c.tags); setClipNotes(c.notes ?? ''); setClipAudio(c.audio_notes ?? '')
     setLoop({ start: c.start_s, end: c.end_s })
   }
   const removeClip = async (c: ReferenceClip) => {
@@ -462,6 +475,9 @@ function ReferenceBank() {
                       <div style={{ marginTop:10 }}><span style={label}>What to take from it</span>
                         <textarea style={{ ...inputStyle, minHeight:60, resize:'vertical' }} value={clipNotes} onChange={e => setClipNotes(e.target.value)} placeholder="e.g. Number counts up while the card slides in from the right, ~10 frames, slight overshoot" />
                       </div>
+                      <div style={{ marginTop:10 }}><span style={label}>What you hear (music, beat, sound effects)</span>
+                        <input style={inputStyle} value={clipAudio} onChange={e => setClipAudio(e.target.value)} placeholder="e.g. Lo-fi beat ~90 BPM, whoosh on the slide, tick on each number" />
+                      </div>
                       <div style={{ display:'flex', gap:8, marginTop:10, alignItems:'center' }}>
                         <button style={btn(true)} disabled={saving} onClick={save}><Scissors size={13} />{saving ? 'Saving…' : editId ? 'Update clip' : 'Save clip'}</button>
                         {inS === null && !editId && <span style={{ fontSize:'0.7rem', color:C.sec }}>No In/Out set: saves 3 s from {fmtTime(t)}</span>}
@@ -486,10 +502,11 @@ function ReferenceBank() {
                                 <div style={{ fontSize:'0.78rem', fontWeight:600 }}>{c.label}</div>
                                 <div style={{ fontSize:'0.66rem', color:C.sec }}>{fmtTime(c.start_s)} → {fmtTime(c.end_s)} · {c.tags.join(', ')}</div>
                                 {c.notes && <div style={{ fontSize:'0.68rem', color:C.muted, marginTop:2 }}>{c.notes}</div>}
+                                {c.audio_notes && <div style={{ fontSize:'0.68rem', color:C.muted, marginTop:2 }}>♪ {c.audio_notes}</div>}
                                 {framing?.id === c.id
                                   ? <div style={{ marginTop:4 }}><div style={{ fontSize:'0.66rem', color:C.teal }}>{framing.msg}</div><div style={{ height:4, background:C.surface, borderRadius:2, overflow:'hidden', marginTop:2 }}><div style={{ width:`${Math.round(framing.pct * 100)}%`, height:'100%', background:C.teal }} /></div></div>
                                   : (c.frame_sheets?.length
-                                    ? <button onClick={() => setViewing(c)} style={{ marginTop:4, background:'none', border:'none', padding:0, color:C.teal, fontSize:'0.66rem', cursor:'pointer', fontFamily:'inherit' }}>✓ Claude can see this: {c.frames_count} frames{c.recording_path ? ' + recording' : ''} · view</button>
+                                    ? <button onClick={() => setViewing(c)} style={{ marginTop:4, background:'none', border:'none', padding:0, color:C.teal, fontSize:'0.66rem', cursor:'pointer', fontFamily:'inherit' }}>✓ Claude can see this: {c.frames_count} frames{c.recording_path ? ' + recording' : ''}{c.has_audio ? ` · ♪ ${c.audio_onsets?.length ?? 0} hits${c.audio_bpm ? ` ~${c.audio_bpm} BPM` : ''}` : ''} · view</button>
                                     : <div style={{ marginTop:4, fontSize:'0.66rem', color:C.gold }}>Claude can&apos;t see this clip yet</div>)}
                               </div>
                               <div style={{ display:'flex', gap:6, marginLeft:'auto', flexWrap:'wrap', justifyContent:'flex-end' }}>
@@ -608,6 +625,7 @@ function FramesViewer({ clip, urls, onClose }: { clip: ReferenceClip; urls: Reco
         {clip.recording_path && urls[clip.recording_path] && (
           <video src={urls[clip.recording_path]} controls loop autoPlay muted playsInline style={{ width:'100%', maxHeight:'50vh', background:'#000', borderRadius:8, marginBottom:12 }} />
         )}
+        {clip.audio_sheet_path && urls[clip.audio_sheet_path] && <img src={urls[clip.audio_sheet_path]} alt="Audio sheet" style={{ width:'100%', borderRadius:8, border:'1px solid '+C.border, marginBottom:10 }} />}
         <div style={{ display:'grid', gap:10 }}>
           {(clip.frame_sheets ?? []).map(p => urls[p]
             ? <img key={p} src={urls[p]} alt="Frame sheet" style={{ width:'100%', borderRadius:8, border:'1px solid '+C.border }} />

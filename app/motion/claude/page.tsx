@@ -79,6 +79,7 @@ function ClaudeView() {
               <section key={s.id} id={`shot-${n}`} style={{ borderTop:'1px solid '+C.border, padding:'1rem 0' }}>
                 <h2 style={{ fontSize:'1rem', margin:'0 0 6px' }}>Shot {n} — {s.section} <span style={{ color:C.muted, fontWeight:400, fontSize:'0.8rem' }}>· {s.mode} · {s.status}{s.output_name ? ` · ${s.output_name}` : ''}</span></h2>
                 <BuiltControl shot={s} onBuilt={url => markBuilt(s, url)} />
+                {s.audio_notes && <div style={{ fontSize:'0.82rem', margin:'0 0 8px' }}><b>Sound / SFX for this shot:</b> {s.audio_notes}</div>}
                 {clips.length === 0 && <div style={{ color:C.muted, fontSize:'0.8rem' }}>No reference clips attached.</div>}
                 {clips.map((c, k) => {
                   const ytLink = c.ref?.youtube_id ? `https://youtu.be/${c.ref.youtube_id}?t=${Math.floor(c.start_s)}` : null
@@ -90,6 +91,8 @@ function ClaudeView() {
                         {ytLink && <> · <a href={ytLink} target="_blank" rel="noreferrer" style={{ color:C.teal }}>YouTube</a></>}
                       </div>
                       {c.notes && <div style={{ fontSize:'0.82rem', marginBottom:8 }}><b>What to take:</b> {c.notes}</div>}
+                      {(c.audio_notes || c.has_audio) && <div style={{ fontSize:'0.82rem', marginBottom:8 }}><b>Sound:</b> {c.audio_notes ?? ''}{c.has_audio ? ` (${c.audio_onsets?.length ?? 0} hits${c.audio_bpm ? `, ~${c.audio_bpm} BPM` : ''}; hit frames: ${(c.audio_onsets ?? []).join(', ')})` : ''}</div>}
+                      {c.audio_sheet_path && bank.urls[c.audio_sheet_path] && <img id={`shot-${n}-ref-${k + 1}-audio`} src={bank.urls[c.audio_sheet_path]} alt={`Audio sheet for ${c.label}`} style={{ display:'block', width:'100%', borderRadius:6, margin:'6px 0 10px' }} />}
                       {!c.frame_sheets?.length && <div style={{ color:C.gold, fontSize:'0.78rem' }}>No frames for this clip yet — ask the creator to press Record for Claude / Make frames on it in the Reference Bank.</div>}
                       {c.recording_path && bank.urls[c.recording_path] && (
                         <video src={bank.urls[c.recording_path]} controls loop muted playsInline style={{ width:'100%', maxHeight:420, background:'#000', borderRadius:8, marginBottom:8 }} />

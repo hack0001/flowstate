@@ -33,10 +33,15 @@ BUILT MOVES TO PREFER (reuse before inventing)
 - Numbers: count-up over 16 f, value bar drain/fill, gauge sweep, price tag count, live counter.
 - Props: Banknote, VaultDoor, PriceTag, ValueBar, Gauge, Ruler, IOUCard, PersonCard, ItemTile, CheckRow, ChocolateBar, SnackBag, Bottle, line icons.
 
+SOUND
+- Visual changes lead the next VO phrase by 3–6 frames and land in breaths. Element settles sit on SFX hits / music beats (0 to +1 frame); count-ups end on a hit.
+- SFX vocabulary: soft tick per staggered item, short pop on a card landing, low whoosh peaking mid-move, thud + crunch on a stamp, paper rip on a torn wipe, marker squeak on a highlight, flap clicks on a counter.
+- If a tempo is given, time beats to it (frames per beat = 1800 / BPM).
+
 FACTS
 - Never invent figures, dates or quotes. Use only numbers present in the script; otherwise write [SOURCE NEEDED].`
 
 export const IDEA_FORMAT = `Reply with ONLY a JSON object (no markdown fences):
 {"idea": "2–4 sentences: the visual metaphor and how it changes state, in plain words",
  "mode": "signature" | "document" | "ledger" | "meme" | "none",
- "shot_card": "Markdown bullet list, one bullet per beat: frame range @30fps (starting 0), what enters/changes and how (name the move, e.g. T4, TX-BLUR, count 16 f), on-screen label (≤ 6 words) or none, name tags with what they point at. End with the exit transition."}`
+ "shot_card": "Markdown bullet list, one bullet per beat: frame range @30fps (starting 0), what enters/changes and how (name the move, e.g. T4, TX-BLUR, count 16 f), on-screen label (≤ 6 words) or none, name tags with what they point at, and the SFX cue for that beat. End with the exit transition."}`

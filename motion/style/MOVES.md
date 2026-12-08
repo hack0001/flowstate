@@ -38,6 +38,11 @@ Format: **ID · name** — what it does (frames @ 30 fps) — where the code is.
 - **Highlight swipe** — accent box (38% alpha) grows L→R over 8 f
 - **Tile pop** — scale 0.6 → 1 over 5 f; stagger 3 f grid / 2 f ring / 4 f list
 
+## Templates
+
+- **Price every year** (vertical, 30–90 s) — rolling counter that ticks through every value, chart that rescales as years pass, optional dashed comparison line (e.g. inflation), event tags (pop: scale 1.25 → 1 over 5 f, −3°), multiplier end card — `motion/templates/price-every-year/` (edit in Motion Studio → Price every year). First use: gold vs inflation 1913–2026.
+- **Kinetic Short** — see below.
+
 ## Props (full list: `ASSETS.md`, code: `motion/kit/assets/props`, registry: `motion/kit/assets/registry.ts`)
 
 Banknote, VaultDoor, PriceTag, ValueBar, Gauge, Ruler, IOUCard, PersonCard, ItemTile, CheckRow, ChocolateBar, SnackBag, Bottle, Lucide `Icon`.

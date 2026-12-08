@@ -1,0 +1,51 @@
+// Presets for the "Price every year" template.
+import type {PriceContent} from './PriceEveryYear';
+import gold from '../../kit/shorts/goldVsInflation.data.json';
+
+export const GOLD_VS_INFLATION: PriceContent = {
+  brand: 'SOUND MONEY',
+  title1: 'WHAT 1 OZ OF GOLD',
+  title2: 'COST EVERY YEAR',
+  highlight: 'GOLD',
+  subtitle: 'since the Fed began · 1913–2026',
+  prefix: '$', suffix: '',
+  labelA: 'GOLD',
+  useB: true,
+  labelB: 'PRICES (CPI)',
+  compareText: 'same $18.92 with inflation:',
+  aheadText: 'GOLD AHEAD', behindText: 'GOLD BEHIND',
+  rows: (gold.rows as {y: number; gold: number; infl: number}[]).map(r => ({y: r.y, a: r.gold, b: r.infl})),
+  events: [
+    {y: 1934, text: 'PRICE FIXED AT $35 BY LAW', d: 9, red: true},
+    {y: 1971, text: 'GOLD WINDOW CLOSED', d: 2.5, red: true},
+    {y: 1974, text: 'AMERICANS CAN OWN GOLD AGAIN', d: 3, red: true},
+    {y: 1980, text: 'NEW RECORD', d: 3},
+    {y: 1999, text: 'LOWEST SINCE 1978', d: 3},
+    {y: 2008, text: 'FINANCIAL CRISIS', d: 2.5},
+    {y: 2011, text: 'NEW RECORD', d: 2.5},
+    {y: 2020, text: 'PANDEMIC · NEW RECORD', d: 3},
+    {y: 2025, text: '+44% IN ONE YEAR', d: 1},
+    {y: 2026, text: 'RECORD YEAR', d: 99},
+  ],
+  seconds: 60,
+  splitYear: 1971, splitShare: 264 / 780, // the original reference pacing, stretched evenly
+  accent: 'gold',
+  endKicker: 'since {y0}', endA: 'GOLD {ax}×', endB: 'PRICES {bx}×',
+  source: 'Gold: London price, yearly average, USD/oz. Prices: US CPI-U (BLS). 2026 = Jan–Nov.',
+  music: {title: 'misery.', artist: 'pupsies', where: 'YouTube app → Use this sound (Shorts library)', bpm: null, startAt: '0:00', notes: 'Add in the YouTube app, never in the file.'},
+};
+
+export const BLANK_PRICE: PriceContent = {
+  ...GOLD_VS_INFLATION,
+  title1: 'WHAT A ___', title2: 'COST EVERY YEAR', highlight: '', subtitle: '____–____',
+  labelA: 'PRICE', useB: false, labelB: 'PRICES (CPI)', compareText: 'with inflation:', aheadText: 'AHEAD', behindText: 'BEHIND',
+  rows: [{y: 2020, a: 100}, {y: 2021, a: 110}, {y: 2022, a: 125}, {y: 2023, a: 130}, {y: 2024, a: 128}, {y: 2025, a: 140}],
+  events: [], splitYear: null, splitShare: null, accent: 'teal',
+  endA: '{ax}× MORE', endB: '', source: 'Source: ________',
+  music: {title: '', artist: '', where: 'YouTube app → Add sound', bpm: null, startAt: '0:00', notes: ''},
+};
+
+export const PRICE_PRESETS = [
+  {id: 'gold-vs-inflation', name: 'Gold vs inflation (1913–2026)', content: GOLD_VS_INFLATION},
+  {id: 'blank', name: 'Blank — paste your own data', content: BLANK_PRICE},
+];

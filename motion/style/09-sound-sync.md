@@ -30,3 +30,17 @@ All animation is timed to the **voiceover timestamps** (word-level, e.g. from Wh
 | Live counter | Low tick bed, −30 dB | Continuous |
 
 Levels: the music bed sits −18 dB under VO. In DOCUMENT segments the bed drops to −24 dB (quiet, narration-led).
+
+## Music for Shorts (YouTube)
+
+| Rule | Value |
+|---|---|
+| Where the music goes on | In the YouTube app (Shorts sound library, "Use this sound" / "Add sound"), or a royalty-free track from the YouTube Audio Library. Render the MP4 **silent**. |
+| Never | Bake a label's song into the file. A Short over 60 s with any Content ID claim is blocked worldwide. |
+| Length | Most library songs cover up to 90 s in a 3-minute Short; some only 60 or 30 s (the app shows the coverage). Keep Shorts at ≤ 60 s when the chosen song is short. |
+| Sync | Frames per beat = 1800 / BPM at 30 fps. Land settles and count-up ends on beats; the end card on a downbeat. |
+
+## Reading a reference clip's audio (Claude)
+
+Each recorded reference clip can carry an **audio sheet** (Flowstate → Reference Bank → Record for Claude / Make frames): the waveform on a grid every 15 frames, gold lines at detected hits labelled `f<number>` (30 fps from the clip's in point), and an estimated BPM. Match visual hits to those frames, using the same offsets as the table above (settle on the hit, 0 to +1 f). The tempo estimate can be off by double/half — check it against the hit spacing.
+

@@ -19,6 +19,11 @@ export const SHOT_STATUSES: { id: ShotStatus; label: string; color: string }[] =
   { id: 'skip', label: 'Skip', color: '#4a4a6a' },
 ]
 
+export type PlanAudio = {
+  music_title?: string; music_artist?: string; music_where?: string; mood?: string
+  bpm?: number | null; start_at?: string; link?: string; vo_notes?: string; sfx_notes?: string
+}
+
 export type MotionPlan = {
   id: string
   title: string
@@ -28,6 +33,7 @@ export type MotionPlan = {
   format: 'long' | 'short'
   accent: 'teal' | 'gold'
   notes: string | null
+  audio?: PlanAudio | null            // music / VO / SFX for the video (migration 074)
   created_at: string
   updated_at: string
 }
@@ -46,6 +52,7 @@ export type MotionShot = {
   clip_ids: string[]
   output_name: string | null
   output_url?: string | null          // link to the built clip (migration 073)
+  audio_notes?: string | null         // sound / SFX cues for this shot (migration 074)
   notes: string | null
   created_at: string
   updated_at: string
@@ -178,6 +185,7 @@ function clipLines(clips: ClipWithRef[]): string[] {
       `  - **${c.label}** — ${r?.title ?? 'reference'}${r?.creator ? ` (${r.creator})` : ''}, ${fmtTime(c.start_s)}–${fmtTime(c.end_s)} (${(c.end_s - c.start_s).toFixed(1)} s) · ${where}`,
       ...(c.tags.length ? [`    - Tags: ${c.tags.join(', ')}`] : []),
       ...(c.notes ? [`    - What to take: ${c.notes}`] : []),
+      ...(c.audio_notes || c.has_audio ? [`    - Sound: ${c.audio_notes ?? ''}${c.has_audio ? ` (audio sheet: ${c.audio_onsets?.length ?? 0} hits${c.audio_bpm ? `, ~${c.audio_bpm} BPM` : ''})` : ''}`] : []),
     ]
   })
 }
@@ -193,6 +201,7 @@ export function buildBrief(plan: MotionPlan, shots: MotionShot[], clipsById: Rec
     `Format: ${plan.format === 'short' ? 'Short 1080x1920' : 'Long form 1920x1080'} · Accent: ${plan.accent} · ${picked.length} shot${picked.length === 1 ? '' : 's'} · ~${Math.round(total)} s of VO (est. 2.6 words/s)`,
     ...(plan.script_url ? [`Script: ${plan.script_url}`] : []),
     ...(plan.notes ? [``, `Plan notes: ${plan.notes}`] : []),
+    ...audioLines(plan.audio),
     ``,
     `Build each shot below as its own composition, render it, run QA, and save the Shot Cards to \`motion/style/projects/\`. Never invent figures: anything unsourced shows [SOURCE NEEDED].`,
     ...(opts.origin ? [``, `**See the reference clips:** open ${opts.origin}/motion/claude?plan=${plan.id} with Claude in Chrome (signed in). It shows each shot's reference recordings and frame sheets (frame numbers at 30 fps) and has a Built button per shot.`] : []),
@@ -207,8 +216,20 @@ export function buildBrief(plan: MotionPlan, shots: MotionShot[], clipsById: Rec
       ``, `**Idea:** ${s.idea || '— (come up with one that fits the rules; vary from neighbouring shots)'}`,
       ...(s.shot_card.trim() ? [``, `**Shot card:**`, s.shot_card.trim()] : []),
       ...(clips.length ? [``, `**Reference clips (match the motion, not the artwork):**`, ...clipLines(clips)] : []),
+      ...(s.audio_notes ? [``, `**Sound / SFX:** ${s.audio_notes}`] : []),
       ...(s.notes ? [``, `**Notes:** ${s.notes}`] : []),
     )
   })
   return L.join('\n')
+}
+
+function audioLines(a?: PlanAudio | null): string[] {
+  if (!a) return []
+  const m = [a.music_title, a.music_artist && `by ${a.music_artist}`].filter(Boolean).join(' ')
+  const out = [
+    m && `Music: ${m}${a.bpm ? ` · ${a.bpm} BPM` : ''}${a.mood ? ` · ${a.mood}` : ''}${a.start_at ? ` · start at ${a.start_at}` : ''}${a.music_where ? ` · ${a.music_where}` : ''}${a.link ? ` · ${a.link}` : ''}`,
+    a.vo_notes && `Voiceover: ${a.vo_notes}`,
+    a.sfx_notes && `Sound effects: ${a.sfx_notes}`,
+  ].filter(Boolean) as string[]
+  return out.length ? [``, `**Audio** (follow \`motion/style/09-sound-sync.md\`; land settles on beats/hits):`, ...out.map(l => `- ${l}`)] : []
 }

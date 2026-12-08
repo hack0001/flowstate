@@ -6,13 +6,13 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import {
   ChevronLeft, Plus, Sparkles, Copy, Trash2, ArrowUp, ArrowDown, FileText, Film, Library, Scissors, X,
-  ChevronDown, ChevronRight, Download, Loader2, Eye, ExternalLink,
+  ChevronDown, ChevronRight, Download, Loader2, Eye, ExternalLink, Music,
 } from 'lucide-react'
 import { C as BASE, MONO } from '@/lib/theme'
 import {
   listPlans, createPlan, updatePlan, deletePlan, listShots, addShot, updateShot, deleteShot, reorderShots, listVideos,
   splitScript, estSeconds, buildBrief, SHOT_MODES, SHOT_STATUSES,
-  type MotionPlan, type MotionShot, type VideoOption, type ShotStatus, type ShotMode,
+  type MotionPlan, type MotionShot, type VideoOption, type ShotStatus, type ShotMode, type PlanAudio,
 } from '@/lib/motionPlans'
 import { MOTION_STYLE_PROMPT, IDEA_FORMAT } from '@/lib/motionStylePrompt'
 import { ClipPicker, useReferenceBank, type BankClip } from '@/components/motion/ClipPicker'
@@ -255,6 +255,7 @@ function PlanView({ id, onBack }: { id: string; onBack: () => void }) {
   const [bulk, setBulk] = useState<{ done: number; total: number } | null>(null)
   const [picker, setPicker] = useState<string | null>(null)
   const [filter, setFilter] = useState<ShotStatus | 'all'>('all')
+  const [showAudio, setShowAudio] = useState(false)
   const bank = useReferenceBank()
   const pending = useRef<Record<string, Partial<MotionShot>>>({})
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
@@ -318,7 +319,10 @@ function PlanView({ id, onBack }: { id: string; onBack: () => void }) {
       prev.length ? `Previous sections' ideas (vary from these, keep the same visual world):\n${prev.join('\n')}` : 'This is the first section with an idea.',
       `SECTION ${i + 1} of ${all.length}: "${s.section}" (~${s.duration_s ?? estSeconds(s.script_excerpt) ?? '?'} s of VO)\nScript:\n"""\n${s.script_excerpt}\n"""`,
       s.idea.trim() ? `The creator's rough direction (build on it, keep its intent):\n${s.idea}` : '',
-      clips.length ? `Reference clips the creator attached (match the motion, not the artwork):\n${clips.map(c => `- ${c.label} (${(c.end_s - c.start_s).toFixed(1)} s, ${c.tags.join(', ')}): ${c.notes ?? ''}`).join('\n')}` : '',
+      clips.length ? `Reference clips the creator attached (match the motion, not the artwork):\n${clips.map(c => `- ${c.label} (${(c.end_s - c.start_s).toFixed(1)} s, ${c.tags.join(', ')}): ${c.notes ?? ''}${c.audio_notes ? ` · sound: ${c.audio_notes}` : ''}${c.audio_bpm ? ` · ~${c.audio_bpm} BPM, hits at frames ${(c.audio_onsets ?? []).slice(0, 12).join(', ')}` : ''}`).join('\n')}` : '',
+      plan.audio && (plan.audio.music_title || plan.audio.mood || plan.audio.bpm) ? `Music for the video: ${[plan.audio.music_title, plan.audio.music_artist && 'by ' + plan.audio.music_artist, plan.audio.mood, plan.audio.bpm && plan.audio.bpm + ' BPM'].filter(Boolean).join(' · ')}` : '',
+      plan.audio?.sfx_notes ? `Sound-effects style: ${plan.audio.sfx_notes}` : '',
+      s.audio_notes ? `Sound cues the creator wants in this shot: ${s.audio_notes}` : '',
       s.notes ? `Creator notes: ${s.notes}` : '',
       IDEA_FORMAT,
     ].filter(Boolean).join('\n\n')
@@ -425,7 +429,9 @@ function PlanView({ id, onBack }: { id: string; onBack: () => void }) {
           </button>
           <button style={btn()} onClick={download} title="Whole plan as a markdown file"><Download size={14} />.md</button>
           <a href={`/motion/claude?plan=${plan.id}`} target="_blank" rel="noreferrer" style={{ ...btn(), textDecoration:'none' }} title="The page Claude opens to see your reference clips while building"><Eye size={14} />Claude view</a>
+          <button style={btn(showAudio || !!plan.audio?.music_title)} onClick={() => setShowAudio(v => !v)}><Music size={14} />Audio{plan.audio?.music_title ? `: ${plan.audio.music_title}` : ''}</button>
         </div>
+        {showAudio && <AudioPanel audio={plan.audio ?? {}} onChange={a => patchPlan({ audio: a })} />}
         <div style={{ display:'flex', gap:5, flexWrap:'wrap' }}>
           {(['all', ...SHOT_STATUSES.map(s => s.id)] as const).map(f => (
             <button key={f} onClick={() => setFilter(f)} style={{ padding:'0.22rem 0.6rem', borderRadius:999, fontSize:'0.7rem', cursor:'pointer', fontFamily:'inherit', border:'1px solid '+(filter === f ? C.teal : C.border), background: filter === f ? 'rgba(47,184,172,0.14)' : 'transparent', color: filter === f ? C.teal : C.sec }}>
@@ -509,6 +515,7 @@ function ShotCard({ shot: s, n, first, last, state, drafting, bank, onPatch, onD
             </div>
             <div><span style={label}>Clip file name</span><input value={s.output_name ?? ''} onChange={e => onPatch({ output_name: e.target.value })} placeholder={`S${n}-01-Name`} style={{ ...inputStyle, fontFamily:MONO, fontSize:'0.74rem' }} /></div>
           </div>
+          <div style={{ marginTop:8 }}><span style={label}>Sound / SFX cues</span><input value={s.audio_notes ?? ''} onChange={e => onPatch({ audio_notes: e.target.value })} placeholder="e.g. whoosh into the card, tick per number, hit on the big reveal" style={inputStyle} /></div>
           <div style={{ marginTop:8 }}><span style={label}>Notes</span><input value={s.notes ?? ''} onChange={e => onPatch({ notes: e.target.value })} placeholder="Anything Claude should know" style={inputStyle} /></div>
           {s.output_url && <a href={s.output_url} target="_blank" rel="noreferrer" style={{ display:'inline-flex', alignItems:'center', gap:5, marginTop:8, color:C.gold, fontSize:'0.76rem', textDecoration:'none' }}><ExternalLink size={12} />Built clip</a>}
         </div>
@@ -548,3 +555,43 @@ function ShotCard({ shot: s, n, first, last, state, drafting, bank, onPatch, onD
   )
 }
 
+
+function AudioPanel({ audio: a, onChange }: { audio: PlanAudio; onChange: (a: PlanAudio) => void }) {
+  const set = (p: Partial<PlanAudio>) => onChange({ ...a, ...p })
+  const F = (p: { k: keyof PlanAudio; name: string; ph?: string; type?: string }) => <AudioField {...p} a={a} set={set} />
+  return (
+    <div style={{ background:C.card, border:'1px solid '+C.border, borderRadius:12, padding:'0.85rem', display:'grid', gap:10 }}>
+      <div style={{ fontWeight:700, display:'flex', gap:8, alignItems:'center' }}><Music size={15} color={C.gold} />Audio for this video
+        <span style={{ fontWeight:400, fontSize:'0.72rem', color:C.sec }}>music, voiceover and sound effects; goes into the drafts and the build brief</span></div>
+      <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(180px,1fr))', gap:8 }}>
+        {F({k: "music_title",  name: "Music track"})}
+        {F({k: "music_artist",  name: "Artist"})}
+        <div><span style={label}>Where from</span>
+          <select value={a.music_where ?? ''} onChange={e => set({ music_where: e.target.value })} style={{ ...inputStyle, cursor:'pointer' }}>
+            <option value="">—</option>
+            <option>YouTube app — Shorts sound library</option>
+            <option>YouTube Audio Library (royalty-free)</option>
+            <option>Epidemic Sound / licensed</option>
+            <option>Own music</option>
+          </select>
+        </div>
+        {F({k: "mood",  name: "Mood",  ph: "e.g. tense, lo-fi, cinematic"})}
+        {F({k: "bpm",  name: "BPM",  type: "number"})}
+        {F({k: "start_at",  name: "Start the song at",  ph: "0:00"})}
+        {F({k: "link",  name: "Link (optional)",  ph: "track or reference link"})}
+      </div>
+      {F({k: "vo_notes",  name: "Voiceover",  ph: "e.g. VO recorded, ~2.6 words/s; or no VO, music only"})}
+      {F({k: "sfx_notes",  name: "Sound-effects style",  ph: "e.g. soft ticks on counters, low whoosh on moves, no impacts"})}
+      <div style={{ fontSize:'0.68rem', color:C.muted }}>Shorts: add music in the YouTube app (Shorts sound library) or use royalty-free tracks. A Short over 1 minute with a copyright claim is blocked.</div>
+    </div>
+  )
+}
+
+function AudioField({ k, name, ph, type, a, set }: { k: keyof PlanAudio; name: string; ph?: string; type?: string; a: PlanAudio; set: (p: Partial<PlanAudio>) => void }) {
+  return (
+    <div><span style={label}>{name}</span>
+      <input type={type ?? 'text'} value={(a[k] as string | number | undefined) ?? ''} placeholder={ph} style={inputStyle}
+        onChange={e => set({ [k]: type === 'number' ? (e.target.value ? Number(e.target.value) : null) : e.target.value } as Partial<PlanAudio>)} />
+    </div>
+  )
+}

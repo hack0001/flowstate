@@ -61,7 +61,7 @@ export async function recordRegion(target: HTMLElement, start: number, end: numb
   const md = navigator.mediaDevices as MediaDevices & { getDisplayMedia: (o: unknown) => Promise<MediaStream> }
   if (!md?.getDisplayMedia) throw new Error('This browser can\'t record the screen. Use Chrome or Edge on a computer.')
   const stream = await md.getDisplayMedia({
-    video: { frameRate: 30, displaySurface: 'browser' }, audio: false,
+    video: { frameRate: 30, displaySurface: 'browser' }, audio: { suppressLocalAudioPlayback: false }, // tab audio: keep "Also share tab audio" ticked
     preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude',
   })
   const track = stream.getVideoTracks()[0]
@@ -84,7 +84,8 @@ export async function recordRegion(target: HTMLElement, start: number, end: numb
     return { x: r.left * sx, y: r.top * sy, w: r.width * sx, h: r.height * sy }
   }
 
-  const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m)) ?? ''
+  const hasAudio = stream.getAudioTracks().length > 0
+  const mime = (hasAudio ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus'] : []).concat(['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']).find(m => MediaRecorder.isTypeSupported(m)) ?? ''
   const rec = new MediaRecorder(stream, { mimeType: mime || undefined, videoBitsPerSecond: 2_500_000 })
   const chunks: Blob[] = []
   rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data) }
@@ -114,7 +115,7 @@ export async function recordRegion(target: HTMLElement, start: number, end: numb
   ctl.pause()
   await new Promise<void>(res => { rec.onstop = () => res(); rec.stop() })
   stream.getTracks().forEach(tr => tr.stop())
-  return { frames, fps, recording: new Blob(chunks, { type: 'video/webm' }) }
+  return { frames, fps, hasAudio, recording: new Blob(chunks, { type: 'video/webm' }) }
 }
 
 /** Lay frames out in labelled contact sheets (4 × 6). Returns JPEG blobs in order. */

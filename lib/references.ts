@@ -40,6 +40,11 @@ export type ReferenceClip = {
   recording_path?: string | null      // WebM recording of the clip
   frames_fps?: number | null
   frames_count?: number | null
+  audio_notes?: string | null         // what you hear (migration 074)
+  audio_sheet_path?: string | null    // waveform + hits image for Claude
+  audio_bpm?: number | null
+  audio_onsets?: number[] | null      // hit frames at 30 fps from the in point
+  has_audio?: boolean | null
   created_at: string
 }
 
@@ -84,7 +89,7 @@ export async function updateReference(id: string, patch: Partial<MotionReference
 }
 
 export async function deleteReference(ref: MotionReference, clips: ReferenceClip[]) {
-  const paths = [ref.storage_path, ...clips.flatMap(c => [c.still_path, c.recording_path, ...(c.frame_sheets ?? [])])].filter(Boolean) as string[]
+  const paths = [ref.storage_path, ...clips.flatMap(c => [c.still_path, c.recording_path, c.audio_sheet_path, ...(c.frame_sheets ?? [])])].filter(Boolean) as string[]
   if (paths.length) await supabase.storage.from(REF_BUCKET).remove(paths)
   const { error } = await supabase.from('motion_references').delete().eq('id', ref.id)
   return { error: error ? explain(error.message) : null }
@@ -139,7 +144,7 @@ export async function listClips(referenceId?: string) {
   return { clips: (data as ReferenceClip[]) ?? [], error: error ? explain(error.message) : null }
 }
 
-export async function saveClip(row: Omit<ReferenceClip, 'id' | 'created_at' | 'still_path' | 'frame_sheets' | 'recording_path' | 'frames_fps' | 'frames_count'> & { id?: string }, still?: Blob | null) {
+export async function saveClip(row: Omit<ReferenceClip, 'id' | 'created_at' | 'still_path' | 'frame_sheets' | 'recording_path' | 'frames_fps' | 'frames_count' | 'audio_sheet_path' | 'audio_bpm' | 'audio_onsets' | 'has_audio'> & { id?: string }, still?: Blob | null) {
   let still_path: string | undefined
   if (still) {
     const p = `stills/${crypto.randomUUID()}.jpg`
@@ -156,7 +161,7 @@ export async function saveClip(row: Omit<ReferenceClip, 'id' | 'created_at' | 's
 }
 
 export async function deleteClip(clip: ReferenceClip) {
-  const files = [clip.still_path, clip.recording_path, ...(clip.frame_sheets ?? [])].filter(Boolean) as string[]
+  const files = [clip.still_path, clip.recording_path, clip.audio_sheet_path, ...(clip.frame_sheets ?? [])].filter(Boolean) as string[]
   if (files.length) await supabase.storage.from(REF_BUCKET).remove(files)
   const { error } = await supabase.from('motion_reference_clips').delete().eq('id', clip.id)
   return { error: error ? explain(error.message) : null }
@@ -207,8 +212,9 @@ export function recreationBrief(opts: {
  * Store a clip's frame sheets (and optional recording) and link them to the clip.
  * Replaces any earlier sheets/recording for that clip.
  */
-export async function saveClipFrames(clip: ReferenceClip, sheets: Blob[], fps: number, count: number, recording?: Blob | null) {
-  const old = [...(clip.frame_sheets ?? []), ...(recording && clip.recording_path ? [clip.recording_path] : [])]
+export async function saveClipFrames(clip: ReferenceClip, sheets: Blob[], fps: number, count: number, recording?: Blob | null,
+  audio?: { sheet: Blob | null; bpm: number | null; onsets: number[]; hasAudio: boolean } | null) {
+  const old = [...(clip.frame_sheets ?? []), ...(recording && clip.recording_path ? [clip.recording_path] : []), ...(audio?.sheet && clip.audio_sheet_path ? [clip.audio_sheet_path] : [])]
   const stamp = Date.now()
   const paths: string[] = []
   for (let i = 0; i < sheets.length; i++) {
@@ -224,8 +230,19 @@ export async function saveClipFrames(clip: ReferenceClip, sheets: Blob[], fps: n
     if (error) return { error: explain(error.message) }
     recording_path = p
   }
-  const patch = { frame_sheets: paths, frames_fps: fps, frames_count: count, ...(recording_path ? { recording_path } : {}) }
+  let audioPatch: Record<string, unknown> = {}
+  if (audio) {
+    let audio_sheet_path: string | null = null
+    if (audio.sheet) {
+      const p = `clips/${clip.id}/audio-${stamp}.jpg`
+      const { error } = await supabase.storage.from(REF_BUCKET).upload(p, audio.sheet, { contentType: 'image/jpeg' })
+      if (!error) audio_sheet_path = p
+    }
+    audioPatch = { has_audio: audio.hasAudio, audio_bpm: audio.bpm, audio_onsets: audio.onsets, ...(audio_sheet_path ? { audio_sheet_path } : {}) }
+  }
+  const patch = { frame_sheets: paths, frames_fps: fps, frames_count: count, ...(recording_path ? { recording_path } : {}), ...audioPatch }
   const { error } = await supabase.from('motion_reference_clips').update(patch).eq('id', clip.id)
+  if (error && /audio_/.test(error.message)) return { error: 'Run supabase/migrations/074_motion_audio.sql in the Supabase SQL editor to store clip audio.' }
   if (error) return { error: /frame_sheets|recording_path|frames_fps/.test(error.message) ? 'Run supabase/migrations/073_clip_frames.sql in the Supabase SQL editor to store clip frames.' : explain(error.message) }
   if (old.length) await supabase.storage.from(REF_BUCKET).remove(old)
   return { error: null, patch }
