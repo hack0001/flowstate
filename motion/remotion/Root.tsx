@@ -8,6 +8,7 @@ import {Catalogue, Catalogue2} from '../kit/assets/Catalogue';
 import {S7_CLIPS} from '../kit/s7/Section7';
 import {S8_CLIPS} from '../kit/s8/Section8';
 import {setAccent, AccentName} from '../kit/system/tokens';
+import {GoldVsInflation, GOLD_SHORT_LEN} from '../kit/shorts/GoldVsInflation';
 
 // Accent is set before any child computes colours, so each composition renders in its video's accent.
 const withAccent = (accent: AccentName, C: React.FC) => { const W: React.FC = () => { setAccent(accent); return <C />; }; return W; };
@@ -27,6 +28,9 @@ export const Root: React.FC = () => (
       <Composition id="StyleDemo" component={withAccent('gold', Demo)} durationInFrames={DEMO_LEN} fps={30} width={1920} height={1080} />
       <Composition id="AssetCatalogue" component={withAccent('teal', Catalogue)} durationInFrames={1} fps={30} width={1920} height={1080} />
       <Composition id="AssetCatalogue2" component={withAccent('teal', Catalogue2)} durationInFrames={1} fps={30} width={1920} height={1080} />
+    </Folder>
+    <Folder name="Shorts">
+      <Composition id="Short-GoldVsInflation" component={GoldVsInflation} durationInFrames={GOLD_SHORT_LEN} fps={30} width={1080} height={1920} />
     </Folder>
     <Folder name="Video01-Section7">
       {S7_CLIPS.map((c) => <Composition key={c.id} id={c.id} component={withAccent('teal', c.C)} durationInFrames={c.d} fps={30} width={1920} height={1080} />)}
