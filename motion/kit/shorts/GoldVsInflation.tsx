@@ -1,6 +1,6 @@
 // Short: "What 1 oz of gold cost every year, since the Fed began (1913–2026)" vs inflation.
 // Format follows the "price every year" reference Short (counter + year + chart that keeps rescaling,
-// event tags, multiplier end card), restyled in the SoundMoney brand. 1080x1920, 30 fps, 2700 f (90 s).
+// event tags, multiplier end card), restyled in the SoundMoney brand. 1080x1920, 30 fps, 1800 f (60 s).
 // Figures: ./goldVsInflation.data.json (sources inside). Nothing on screen is estimated.
 import React from 'react';
 import {AbsoluteFill, interpolate, useCurrentFrame, Easing} from 'remotion';
@@ -8,13 +8,14 @@ import {BRAND} from '../../system/brand';
 import {ensureFonts, F} from '../../system/fonts';
 import data from './goldVsInflation.data.json';
 
-export const GOLD_SHORT_LEN = 2700;
+export const GOLD_SHORT_LEN = 1800;
 type Row = {y: number; gold: number; infl: number};
 const ROWS = data.rows as Row[];
 const Y0 = ROWS[0].y, Y1 = ROWS[ROWS.length - 1].y;
 
-// Year timeline: 1913–1971 at the original 30 s pace (4.55 f/yr); 1971–2026 gets the extra minute (~42 f/yr).
-const T_START = 36, T_1971 = 300, T_END = 2600, T_CARD = 2606;
+// Year timeline: the original 30 s timeline stretched evenly to 60 s (both eras slowed by the same factor):
+// 1913–1971 ≈ 9.6 f/yr, 1971–2026 ≈ 19.8 f/yr, end card held ~3.8 s.
+const T_START = 36, T_1971 = 592, T_END = 1680, T_CARD = 1686;
 const yearAt = (f: number) =>
   f <= T_1971
     ? interpolate(f, [T_START, T_1971], [Y0, 1971], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'})
