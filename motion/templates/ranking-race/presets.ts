@@ -1,6 +1,18 @@
 // Presets for the "Ranking every year" (bar chart race) template.
 import type {RaceContent} from './RankingRace';
 import gold from './goldReserves.data.json';
+import prices from '../../kit/shorts/goldVsInflation.data.json';
+
+// Gold price (USD/oz, yearly average) per step, and what the USA's reserves were worth at that price (tonnes × 32,150.7 oz × price).
+const OZ_PER_TONNE = 32150.7466;
+const priceBy: Record<string, number> = {};
+const usaWorth: Record<string, number> = {};
+for (const st of gold.steps) {
+  const row = prices.rows.find(r => String(r.y) === st.label);
+  if (!row) continue;
+  priceBy[st.label] = row.gold;
+  usaWorth[st.label] = ((st.values as unknown as Record<string, number>).US ?? 0) * OZ_PER_TONNE * row.gold / 1e9;
+}
 
 export const GOLD_RESERVES_RACE: RaceContent = {
   brand: 'SOUND MONEY',
@@ -24,5 +36,10 @@ export const GOLD_RESERVES_RACE: RaceContent = {
   accent: 'gold',
   endKicker: 'SINCE 2000',
   endLines: [{text: 'CHINA ×6.0', tone: 'accent'}, {text: 'RUSSIA ×5.9', tone: 'accent'}, {text: 'USA ×1.0', tone: 'muted'}],
-  source: 'IMF International Financial Statistics (1950–2023); World Gold Council, Oct 2026 release (2026). 2024 not shown: Russia did not report. USSR not reported.',
+  autoPace: true,
+  tickers: [
+    {label: 'GOLD PRICE', prefix: '$', suffix: '/oz', values: priceBy},
+    {label: "USA'S GOLD WORTH", prefix: '$', suffix: 'bn', values: usaWorth},
+  ],
+  source: 'IMF International Financial Statistics (1950–2023); World Gold Council, Oct 2026 release (2026). 2024 not shown: Russia did not report. USSR not reported. Gold price: yearly average (WGC / World Bank).',
 };

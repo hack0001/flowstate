@@ -8,6 +8,7 @@ import {ensureFonts, F} from '../../system/fonts';
 
 export type RaceStep = {label: string; values: Record<string, number>; weight?: number};
 export type RaceEvent = {at: string; text: string; steps: number; red?: boolean}; // at = step label (e.g. "1971")
+export type RaceTicker = {label: string; prefix?: string; suffix?: string; values: Record<string, number>}; // values by step label
 export type RaceContent = {
   brand: string; title1: string; title2: string; highlight: string; subtitle: string;
   unit: string;                       // after values, e.g. " t"
@@ -21,6 +22,8 @@ export type RaceContent = {
   endKicker: string;                  // e.g. SINCE 2000
   endLines: {text: string; tone?: 'accent' | 'text' | 'muted'}[];
   source: string;
+  tickers?: RaceTicker[];             // always-rolling counters beside the year (e.g. gold price), so something moves every frame
+  autoPace?: boolean;                 // quiet steps (little change in the top N) go by faster, busy ones slower
 };
 
 export const FPS = 30;
@@ -34,7 +37,14 @@ const BAR_MAX = 470;
 function timeline(c: RaceContent) {
   const total = raceLen(c);
   const start = 36, hold = Math.max(90, Math.round(total * 0.07)), endF = total - hold - 6;
-  const weights = c.steps.map((s, i) => (i === 0 ? 0 : s.weight ?? 1));
+  const change = (i: number) => {
+    const a = c.steps[i - 1].values, b = c.steps[i].values;
+    const top = Object.entries(b).sort((x, y) => y[1] - x[1]).slice(0, c.topN).map(([k]) => k);
+    return top.reduce((t, k) => t + Math.abs((b[k] ?? 0) - (a[k] ?? 0)), 0);
+  };
+  const changes = c.steps.map((_, i) => (i === 0 ? 0 : change(i)));
+  const med = [...changes.slice(1)].sort((x, y) => x - y)[Math.floor(changes.length / 2)] || 1;
+  const weights = c.steps.map((s, i) => (i === 0 ? 0 : (s.weight ?? 1) * (c.autoPace ? Math.min(1.6, Math.max(0.45, 0.45 + changes[i] / med * 0.55)) : 1)));
   const sum = weights.reduce((a, b) => a + b, 0) || 1;
   const at: number[] = []; let acc = 0;
   weights.forEach(w => { acc += w; at.push(start + (acc / sum) * (endF - start)); });
@@ -96,7 +106,24 @@ export const RankingRace: React.FC<{content: RaceContent}> = ({content: c}) => {
         <div style={{fontSize: 86, fontWeight: 900, lineHeight: 1.0, marginTop: 22}}>{title(c.title1)}<br />{title(c.title2)}</div>
         <div style={{fontSize: 34, fontWeight: 600, marginTop: 18, opacity: 0.6}}>{c.subtitle}</div>
       </div>
-      <div style={{position: 'absolute', top: 500, width: W, textAlign: 'center', fontSize: 120, fontWeight: 900, fontVariantNumeric: 'tabular-nums', ...intro(8)}}>{yearLabel}</div>
+      {c.tickers?.length ? (
+        <div style={{position: 'absolute', top: 470, left: 70, width: W - 140, height: 150, display: 'flex', alignItems: 'center', justifyContent: 'space-between', ...intro(8)}}>
+          <div style={{fontSize: 120, fontWeight: 900, fontVariantNumeric: 'tabular-nums'}}>{yearLabel}</div>
+          <div style={{textAlign: 'right'}}>
+            {c.tickers.map((t, i) => {
+              const a = t.values[s0.label] ?? 0, b = t.values[s1.label] ?? a;
+              return (
+                <div key={i} style={{marginTop: i ? 10 : 0}}>
+                  <div style={{fontSize: 22, fontWeight: 700, letterSpacing: '0.14em', opacity: 0.55}}>{t.label}</div>
+                  <div style={{fontSize: i ? 44 : 52, fontWeight: 900, fontVariantNumeric: 'tabular-nums', color: i ? BRAND.text : accent, lineHeight: 1.05}}>{t.prefix ?? ''}{Math.round(a + (b - a) * k).toLocaleString('en-US')}{t.suffix ?? ''}</div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <div style={{position: 'absolute', top: 500, width: W, textAlign: 'center', fontSize: 120, fontWeight: 900, fontVariantNumeric: 'tabular-nums', ...intro(8)}}>{yearLabel}</div>
+      )}
 
       {/* Bars */}
       <div style={{opacity: interpolate(f, [16, 28], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}) * (1 - end * 0.92)}}>
