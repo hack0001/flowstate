@@ -43,3 +43,10 @@ export const GOLD_RESERVES_RACE: RaceContent = {
   ],
   source: 'IMF International Financial Statistics (1950–2023); World Gold Council, Oct 2026 release (2026). 2024 not shown: Russia did not report. USSR not reported. Gold price: yearly average (WGC / World Bank).',
 };
+
+// Light version: off-white, dark text, saturated bars (neighbours in the ranking never share a hue family).
+export const GOLD_RESERVES_RACE_LIGHT: RaceContent = {
+  ...GOLD_RESERVES_RACE,
+  theme: 'light',
+  colorsLight: {US: '#1F5BFF', DE: '#FFB000', IT: '#00A86B', FR: '#7B3FF2', CN: '#E8182C', RU: '#FF6A13', CH: '#E5007E', GB: '#00B4D8', IN: '#FF8C00', JP: '#D6336C', NL: '#F97316', BE: '#0EA5A4', TR: '#65A30D', PL: '#BE123C', PT: '#16A34A', CA: '#DC2626', VE: '#EAB308', TW: '#2563EB', AT: '#9333EA', ES: '#C2410C', ZA: '#059669', BR: '#22C55E', CU: '#0284C7', ID: '#A21CAF', AR: '#38BDF8', SA: '#15803D', LB: '#B45309', KZ: '#0891B2', TH: '#7C3AED'},
+};

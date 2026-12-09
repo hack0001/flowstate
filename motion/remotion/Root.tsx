@@ -11,7 +11,7 @@ import {setAccent, AccentName} from '../kit/system/tokens';
 import {PriceEveryYear, priceLen, type PriceContent} from '../templates/price-every-year/PriceEveryYear';
 import {GOLD_VS_INFLATION} from '../templates/price-every-year/presets';
 import {RankingRace, raceLen, type RaceContent} from '../templates/ranking-race/RankingRace';
-import {GOLD_RESERVES_RACE} from '../templates/ranking-race/presets';
+import {GOLD_RESERVES_RACE, GOLD_RESERVES_RACE_LIGHT} from '../templates/ranking-race/presets';
 
 // Accent is set before any child computes colours, so each composition renders in its video's accent.
 const withAccent = (accent: AccentName, C: React.FC) => { const W: React.FC = () => { setAccent(accent); return <C />; }; return W; };
@@ -41,6 +41,8 @@ export const Root: React.FC = () => (
       <Composition id="RankingRace" component={RankingRace} defaultProps={{content: GOLD_RESERVES_RACE}} fps={30} width={1080} height={1920}
         durationInFrames={raceLen(GOLD_RESERVES_RACE)} calculateMetadata={({props}) => ({durationInFrames: raceLen((props as {content: RaceContent}).content)})} />
       <Composition id="Short-GoldReserves" component={RankingRace} defaultProps={{content: GOLD_RESERVES_RACE}} durationInFrames={raceLen(GOLD_RESERVES_RACE)} fps={30} width={1080} height={1920} />
+      <Composition id="Short-GoldReservesLight" component={RankingRace} defaultProps={{content: GOLD_RESERVES_RACE_LIGHT}} durationInFrames={raceLen(GOLD_RESERVES_RACE_LIGHT)} fps={30} width={1080} height={1920} />
+      <Composition id="Short-GoldReservesLight30" component={RankingRace} defaultProps={{content: {...GOLD_RESERVES_RACE_LIGHT, seconds: 30}}} durationInFrames={raceLen({...GOLD_RESERVES_RACE_LIGHT, seconds: 30})} fps={30} width={1080} height={1920} />
       <Composition id="Short-GoldReserves30" component={RankingRace} defaultProps={{content: {...GOLD_RESERVES_RACE, seconds: 30}}} durationInFrames={raceLen({...GOLD_RESERVES_RACE, seconds: 30})} fps={30} width={1080} height={1920} />
     </Folder>
     <Folder name="Video01-Section7">

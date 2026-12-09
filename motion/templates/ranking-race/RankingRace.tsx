@@ -23,7 +23,9 @@ export type RaceContent = {
   endLines: {text: string; tone?: 'accent' | 'text' | 'muted'}[];
   source: string;
   tickers?: RaceTicker[];             // always-rolling counters beside the year (e.g. gold price), so something moves every frame
-  autoPace?: boolean;                 // quiet steps (little change in the top N) go by faster, busy ones slower
+  autoPace?: boolean;
+  theme?: 'dark' | 'light';           // light = off-white background, dark text, saturated bars (colorsLight used if given)
+  colorsLight?: Record<string, string>;                 // quiet steps (little change in the top N) go by faster, busy ones slower
 };
 
 export const FPS = 30;
@@ -63,7 +65,11 @@ const fmt = (v: number, unit: string) => `${Math.round(v).toLocaleString('en-US'
 export const RankingRace: React.FC<{content: RaceContent}> = ({content: c}) => {
   ensureFonts();
   const f = useCurrentFrame();
-  const accent = BRAND[c.accent] ?? BRAND.gold;
+  const light = c.theme === 'light';
+  const TH = light
+    ? {bg: '#FAFAF7', text: '#16181C', muted: 'rgba(22,24,28,0.4)', gold: '#B07A1F', onTag: '#FFFFFF'}
+    : {bg: BRAND.base, text: BRAND.text, muted: 'rgba(240,236,226,0.55)', gold: BRAND.gold, onTag: BRAND.base};
+  const accent = c.accent === 'gold' ? TH.gold : (BRAND[c.accent] ?? TH.gold);
   const T = timeline(c);
   const p = T.pos(f);
   const i0 = Math.floor(p), i1 = Math.min(c.steps.length - 1, i0 + 1);
@@ -71,7 +77,7 @@ export const RankingRace: React.FC<{content: RaceContent}> = ({content: c}) => {
   const ease = Easing.inOut(Easing.cubic)(Math.min(1, Math.max(0, k)));
   const s0 = c.steps[i0], s1 = c.steps[i1];
   const keys = Object.keys(c.names);
-  const colorOf = (key: string) => c.colors?.[key] ?? PALETTE[keys.indexOf(key) % PALETTE.length];
+  const colorOf = (key: string) => (light ? c.colorsLight?.[key] : undefined) ?? c.colors?.[key] ?? PALETTE[keys.indexOf(key) % PALETTE.length];
 
   // value at this moment (rolls between steps); missing = 0 (absent)
   const val = (key: string) => (s0.values[key] ?? 0) + ((s1.values[key] ?? 0) - (s0.values[key] ?? 0)) * k;
@@ -100,7 +106,7 @@ export const RankingRace: React.FC<{content: RaceContent}> = ({content: c}) => {
   };
 
   return (
-    <AbsoluteFill style={{background: BRAND.base, fontFamily: F.inter, color: BRAND.text}}>
+    <AbsoluteFill style={{background: TH.bg, fontFamily: F.inter, color: TH.text}}>
       <div style={{position: 'absolute', top: 150, width: W, textAlign: 'center', ...intro(0)}}>
         <div style={{fontSize: 30, fontWeight: 700, letterSpacing: '0.24em', color: accent, opacity: 0.85}}>{c.brand}</div>
         <div style={{fontSize: 86, fontWeight: 900, lineHeight: 1.0, marginTop: 22}}>{title(c.title1)}<br />{title(c.title2)}</div>
@@ -115,7 +121,7 @@ export const RankingRace: React.FC<{content: RaceContent}> = ({content: c}) => {
               return (
                 <div key={i} style={{marginTop: i ? 10 : 0}}>
                   <div style={{fontSize: 22, fontWeight: 700, letterSpacing: '0.14em', opacity: 0.55}}>{t.label}</div>
-                  <div style={{fontSize: i ? 44 : 52, fontWeight: 900, fontVariantNumeric: 'tabular-nums', color: i ? BRAND.text : accent, lineHeight: 1.05}}>{t.prefix ?? ''}{Math.round(a + (b - a) * k).toLocaleString('en-US')}{t.suffix ?? ''}</div>
+                  <div style={{fontSize: i ? 44 : 52, fontWeight: 900, fontVariantNumeric: 'tabular-nums', color: i ? TH.text : accent, lineHeight: 1.05}}>{t.prefix ?? ''}{Math.round(a + (b - a) * k).toLocaleString('en-US')}{t.suffix ?? ''}</div>
                 </div>
               );
             })}
@@ -134,7 +140,7 @@ export const RankingRace: React.FC<{content: RaceContent}> = ({content: c}) => {
           const col = colorOf(r.key);
           return (
             <div key={r.key} style={{position: 'absolute', top: y, left: 0, width: W, height: ROW.h, opacity: fade}}>
-              <div style={{position: 'absolute', left: ROW.x, width: ROW.nameW - 20, top: 0, height: ROW.h, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', fontSize: 30, fontWeight: 800, color: col, letterSpacing: '0.01em'}}>{c.names[r.key]}</div>
+              <div style={{position: 'absolute', left: ROW.x, width: ROW.nameW - 20, top: 0, height: ROW.h, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', fontSize: 30, fontWeight: 800, color: light ? TH.text : col, letterSpacing: '0.01em'}}>{c.names[r.key]}</div>
               <div style={{position: 'absolute', left: ROW.x + ROW.nameW, top: 8, height: ROW.h - 16, width: w, background: col, borderRadius: 8}} />
               <div style={{position: 'absolute', left: ROW.x + ROW.nameW + w + 14, top: 0, height: ROW.h, display: 'flex', alignItems: 'center', fontSize: 30, fontWeight: 700, fontVariantNumeric: 'tabular-nums'}}>{fmt(r.v, c.unit)}</div>
             </div>
@@ -144,7 +150,7 @@ export const RankingRace: React.FC<{content: RaceContent}> = ({content: c}) => {
 
       {ev && end < 1 && (
         <div style={{position: 'absolute', top: 1545, width: W, display: 'flex', justifyContent: 'center', opacity: 1 - end}}>
-          <div style={{background: ev.red ? BRAND.red : accent, color: BRAND.base, fontWeight: 900, fontSize: 36, padding: '10px 22px', borderRadius: 10,
+          <div style={{background: ev.red ? BRAND.red : accent, color: TH.onTag, fontWeight: 900, fontSize: 36, padding: '10px 22px', borderRadius: 10,
             transform: `rotate(-3deg) scale(${interpolate(f - evStart, [0, 5], [1.25, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'})})`}}>{ev.at} · {ev.text}</div>
         </div>
       )}
@@ -152,7 +158,7 @@ export const RankingRace: React.FC<{content: RaceContent}> = ({content: c}) => {
       <div style={{position: 'absolute', top: 760, width: W, textAlign: 'center', opacity: end, transform: `translateY(${(1 - end) * 40}px)`}}>
         <div style={{fontSize: 44, fontWeight: 700, opacity: 0.7, marginBottom: 10}}>{c.endKicker}</div>
         {c.endLines.map((l, i) => (
-          <div key={i} style={{fontSize: 112, fontWeight: 900, lineHeight: 1.08, color: l.tone === 'accent' ? accent : l.tone === 'muted' ? 'rgba(240,236,226,0.55)' : BRAND.text}}>{l.text}</div>
+          <div key={i} style={{fontSize: 112, fontWeight: 900, lineHeight: 1.08, color: l.tone === 'accent' ? accent : l.tone === 'muted' ? TH.muted : TH.text}}>{l.text}</div>
         ))}
       </div>
 
