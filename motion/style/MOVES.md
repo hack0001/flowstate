@@ -52,3 +52,16 @@ Banknote, VaultDoor, PriceTag, ValueBar, Gauge, Ruler, IOUCard, PersonCard, Item
 | ID | Name | What it does (frames) | Code | Reference clip |
 |---|---|---|---|---|
 | — | — | — | — | — |
+
+### Ranking race (bar chart race) — `motion/templates/ranking-race/`
+Composition `RankingRace` (props `{content: RaceContent}`), preset `GOLD_RESERVES_RACE` (`Short-GoldReserves`, `Short-GoldReserves30`).
+Steps = one per year `{label, values, weight?}`; ranks ease (cubic in-out) between steps, values roll linearly, top N shown (default 10),
+row 70 px + 12 px gap from y 640, name column 300 px right-aligned, bar max 470 px, value after the bar end. Event tags at y 1545 (rotate −3°, scale 1.25→1 in 5 f).
+End card at the last 7% (≥ 90 f): bars fade to 8%, kicker + 3 big lines. Reference: youtube.com/shorts/iAro8sLvaBI.
+
+### Ransom-note boxes + torn label card (vox-style map) — reference: x.com/bruceisrich/status/2129928851094388986
+- **Ransom-note word**: each character on its own paper tile (pad 6–10 px), tiles alternate black-on-cream / cream-on-black / black-on-yellow,
+  mixed serif + typewriter faces, rotation random ±4°, y-jitter ±6 px; tiles drop in one by one, 2–3 f apart, each scale 1.3→1 over 4 f with a 1 f overshoot. Use for 1–3 short hits ("1867", "$7.2M").
+- **Torn label card**: cream card, rough torn bottom edge, yellow "FIG. 01" tab top-left; serif text types on at ~2 chars/f.
+- **Vintage map fill**: engraved paper map with hatching; region goes crosshatch → solid ochre over 12–18 f while the camera pans/zooms (ease-in-out, 40–60 f).
+- Don't copy the creator's artwork — rebuild the move in SoundMoney colours.
