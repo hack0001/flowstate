@@ -42,11 +42,12 @@ function backRet(inP: number, outP: number) { const g = inP / outP - 1; return g
 function layRet(inP: number, outP: number) { const g = 1 - inP / outP; return g > 0 ? g * (1 - COMM) : g }
 
 // Simulate one world; returns market statistics and the strategies' results.
-function runWorld(opts: { informed: number; delay: number; herd: number; value: number; races: number; seed: number; rate: number; depth: number; sigma: number; jumpP: number; jumpSd: number }) {
+function runWorld(opts: { record?: boolean; informed: number; delay: number; herd: number; value: number; races: number; seed: number; rate: number; depth: number; sigma: number; jumpP: number; jumpSd: number }) {
   const r = rngFrom(opts.seed)
   const strats: Record<Strat, SState> = { band: { kind: 'band', orders: null, ordersAt: 0, pos: null, lastQuote: 0, rets: [], exitFilled: 0 }, join: { kind: 'join', orders: null, ordersAt: 0, pos: null, lastQuote: 0, rets: [], exitFilled: 0 } }
   let minMoves = 0, minN = 0, minRev = 0, minNz = 0, rev5 = 0, nz5 = 0, v5 = 0, n5 = 0, v60 = 0, n60 = 0
   const H = 6, WARM = 120, LEN = 600
+  const recorded: Tape[][] = []                                              // per race, per horse: the book every second
   for (let race = 0; race < opts.races; race++) {
     // hidden strengths -> true chances that always add up to 100%
     const base = [0.32, 0.22, 0.15, 0.12, 0.1, 0.09]
@@ -62,6 +63,8 @@ function runWorld(opts: { informed: number; delay: number; herd: number; value: 
     const st: Record<Strat, SState[]> = { band: [], join: [] }
     for (const k of ['band', 'join'] as Strat[]) for (let h = 0; h < H; h++) st[k].push({ kind: k, orders: null, ordersAt: 0, pos: null, lastQuote: 0, rets: [], exitFilled: 0 })
     const filt: number[] = new Array(H).fill(NaN), noiseSq: number[] = new Array(H).fill(1)
+    const tapes: Tape[] = Array.from({ length: H }, () => ({ bb: [], bl: [], sb: [], sl: [], lt: [], ltAt: [] }))
+    const lastTrade = new Array(H).fill(-1), lastTradeAt = new Array(H).fill(-1)
     const anchor: number[] = new Array(H).fill(NaN)                           // value traders' idea of the right price (a 90-second average)
 
     for (let t = 0; t < WARM + LEN; t++) {
@@ -101,6 +104,7 @@ function runWorld(opts: { informed: number; delay: number; herd: number; value: 
               }
             }
             const m = Math.min(rem, arr[i]); arr[i] -= m; rem -= m
+            if (m > 0) { lastTrade[h] = i; lastTradeAt[h] = t }
             // your resting orders at that price: the matched money clears the queue ahead first
             for (const k of ['band', 'join'] as Strat[]) {
               const ss = st[k][h]
@@ -132,6 +136,7 @@ function runWorld(opts: { informed: number; delay: number; herd: number; value: 
 
         // what the market shows now (the midpoint, in ticks)
         const nb = b.bestBack(), nl = b.bestLay()
+        if (opts.record) { const tp = tapes[h]; tp.bb.push(nb); tp.bl.push(nl); tp.sb.push(nb >= 0 ? b.back[nb] : 0); tp.sl.push(nl >= 0 ? b.lay[nl] : 0); tp.lt.push(lastTrade[h]); tp.ltAt.push(lastTradeAt[h]) }
         if (nb < 0 || nl < 0) continue
         const mid = (nb + nl) / 2
         if (t >= WARM) mids[h].push(mid)
@@ -179,6 +184,7 @@ function runWorld(opts: { informed: number; delay: number; herd: number; value: 
         }
       }
     }
+    if (opts.record) recorded.push(tapes)
     // market statistics, the same measures as the recordings
     for (let h = 0; h < H; h++) {
       const m = mids[h]
@@ -191,11 +197,141 @@ function runWorld(opts: { informed: number; delay: number; herd: number; value: 
   return {
     ticksPerMin: minN ? minMoves / minN : 0, revMin: minNz ? minRev / minNz : 0, rev5: nz5 ? rev5 / nz5 : 0,
     vr: n5 && n60 && v5 ? (v60 / n60) / (12 * v5 / n5) : 0,
-    band: strats.band, join: strats.join,
+    band: strats.band, join: strats.join, recorded,
   }
 }
 
-export function simulatorLines(cal: SimCalibration, helpers: { pct: (x: number, d?: number) => string; pfmt: (p: number) => string; pOf: (t: number) => number; tStat: (xs: number[]) => number; table: (h: string[], rows: (string | number)[][]) => string }): string[] {
+
+// ---------------------------------------------------------------- the delayed feed test
+// Betfair's free key returns prices from a variable 1 to 60 seconds ago. Watch a simulated market the way the recorder
+// does (a poll every 5 seconds for the last 10 minutes) through such a feed, then measure it exactly as the scout
+// measures your recordings. If a plain market, with no traders who push prices too far and pull them back, looks like
+// your recordings once it's seen through the feed, then the "snap-back" in your data is the feed, not the market.
+type Tape = { bb: number[]; bl: number[]; sb: number[]; sl: number[]; lt: number[]; ltAt: number[] }
+type Obs = { band: string; pb: Float64Array; pl: Float64Array; sb: Float64Array; sl: Float64Array; lt: Float64Array }
+type Feed = 'live' | 'random' | 'drifting'
+function observe(tape: Tape, feed: Feed, skipOld: boolean, r: Rng): Obs | null {
+  const WARM = 120, N = 121
+  const o: Obs = { band: '', pb: new Float64Array(N).fill(NaN), pl: new Float64Array(N).fill(NaN), sb: new Float64Array(N).fill(NaN), sl: new Float64Array(N).fill(NaN), lt: new Float64Array(N).fill(NaN) }
+  let d = 1 + Math.floor(r() * 60), seenTrade = -1
+  let last = -1
+  for (let i = 0; i < N; i++) {
+    const now = WARM + i * 5
+    if (feed === 'random') d = 1 + Math.floor(r() * 60)                        // each response a fresh delay of 1 to 60 seconds
+    else if (feed === 'drifting') d = Math.max(1, Math.min(60, d + Math.round(gauss(r) * 8)))   // the delay wanders
+    else d = 0
+    let at = Math.max(0, now - d)
+    // the recorder skips a response whose last trade is older than one it has already seen
+    if (skipOld && tape.ltAt[at] < seenTrade) at = last >= 0 ? last : at
+    seenTrade = Math.max(seenTrade, tape.ltAt[at]); last = at
+    const bb = tape.bb[at], bl = tape.bl[at]
+    if (bb < 0 || bl < 0) continue
+    o.pb[i] = PRICE[bb]; o.pl[i] = PRICE[bl]; o.sb[i] = tape.sb[at]; o.sl[i] = tape.sl[at]; o.lt[i] = tape.lt[at] >= 0 ? PRICE[tape.lt[at]] : NaN
+  }
+  const p10 = o.pb[0]
+  if (!(p10 > 1)) return null
+  o.band = p10 < 3 ? 'under 3' : p10 < 6 ? '3 to 6' : p10 < 15 ? '6 to 15' : '15+'
+  return o
+}
+// The scout's signal-and-noise measures, the same way as on your recordings: flicker, movement at each timescale,
+// reversals, and the noise-band replay with loose fills (any snapshot through the order) and strict fills.
+function noiseStats(NS: Obs[]) {
+  const mid = (s: Obs, i: number) => Number.isNaN(s.pb[i]) ? NaN : (s.pb[i] === s.pl[i] ? tickIndex(s.pb[i]) : Math.floor((tickIndex(s.pb[i]) + tickIndex(s.pl[i])) / 2))
+  const lags = [1, 2, 6, 12, 24, 60]
+  const Vs = (sel: Obs[]) => lags.map(k => { let q = 0, n = 0; for (const s of sel) for (let i = 0; i + k <= 120; i++) { const d = mid(s, i + k) - mid(s, i); if (!Number.isNaN(d)) { q += d * d; n++ } } return n ? q / n : NaN })
+  const v = Vs(NS)
+  let aba = 0, abN = 0, rev = 0, nz = 0, mRev = 0, mNz = 0
+  for (const s of NS) {
+    for (let i = 1; i < 120; i++) { const a = mid(s, i - 1), b = mid(s, i), c = mid(s, i + 1); if ([a, b, c].some(Number.isNaN) || a === b) continue; abN++; if (c === a) aba++; nz++; if (c !== b && Math.sign(c - b) !== Math.sign(b - a)) rev++ }
+    for (let i = 12; i + 12 <= 120; i += 12) { const d1 = mid(s, i) - mid(s, i - 12), d2 = mid(s, i + 12) - mid(s, i); if (Number.isNaN(d1) || Number.isNaN(d2) || !d1) continue; mNz++; if (d2 && Math.sign(d2) !== Math.sign(d1)) mRev++ }
+  }
+  // the noise-band replay (1.5 × noise, wait a minute), as in the scout
+  const fit = (vv: number[]) => { const mx = lags.reduce((a, b) => a + b, 0) / lags.length, my = vv.reduce((a, b) => a + b, 0) / vv.length; let sxy = 0, sxx = 0; lags.forEach((x, i) => { sxy += (x - mx) * (vv[i] - my); sxx += (x - mx) ** 2 }); const q = Math.max(1e-6, sxy / sxx); return { q, r: Math.max(0, (my - q * mx) / 2) } }
+  const params = new Map<string, { q: number; r: number }>()
+  for (const b of ['under 3', '3 to 6', '6 to 15', '15+']) { const sel = NS.filter(x => x.band === b); if (sel.length >= 10) params.set(b, fit(Vs(sel))) }
+  const loose: number[] = [], strict: number[] = []
+  for (const s of NS) {
+    const pr = params.get(s.band); if (!pr) continue
+    const kf = new Float64Array(121).fill(NaN); let m = NaN, P = 0
+    for (let i = 0; i <= 120; i++) { const y = mid(s, i); if (Number.isNaN(m)) { if (!Number.isNaN(y)) { m = y; P = pr.r || 1 } kf[i] = m; continue } P += pr.q; if (!Number.isNaN(y)) { const K = P / (P + pr.r); m += K * (y - m); P *= 1 - K } kf[i] = m }
+    const nsd = Math.sqrt(pr.r)
+    for (let i = 12; i + 6 <= 120; i += 6) {
+      if (Number.isNaN(kf[i]) || Number.isNaN(s.pb[i])) continue
+      const bI = tickIndex(s.pb[i]), lI = tickIndex(s.pl[i])
+      const upI = Math.max(lI, Math.round(kf[i] + 1.5 * nsd)), dnI = Math.min(bI, Math.round(kf[i] - 1.5 * nsd)), mI = Math.round(kf[i])
+      if (upI <= mI || dnI >= mI) continue
+      const up = PRICE[upI], dn = PRICE[dnI], mp = PRICE[mI]
+      for (const strictMode of [false, true]) {
+        const okB = (j: number) => s.pb[j] >= up && (!strictMode || s.sb[j] >= 10), okL = (j: number) => s.pl[j] <= dn && (!strictMode || s.sl[j] >= 10)
+        let side: 'back' | 'lay' | null = null, inAt = -1
+        for (let j = i + 1; j <= Math.min(120, i + 12); j++) {
+          if (Number.isNaN(s.pb[j])) continue
+          if (strictMode ? (j > i + 1 && okB(j - 1) && okB(j)) : okB(j)) { side = 'back'; inAt = j; break }
+          if (strictMode ? (j > i + 1 && okL(j - 1) && okL(j)) : okL(j)) { side = 'lay'; inAt = j; break }
+        }
+        if (!side) continue
+        let ret: number | null = null
+        for (let j = inAt + 1; j <= 120; j++) {
+          if (Number.isNaN(s.pb[j])) continue
+          const exB = (q: number) => s.pl[q] <= mp && (!strictMode || s.sl[q] >= 10), exL = (q: number) => s.pb[q] >= mp && (!strictMode || s.sb[q] >= 10)
+          const hit = side === 'back' ? (strictMode ? exB(j - 1) && exB(j) : exB(j)) : (strictMode ? exL(j - 1) && exL(j) : exL(j))
+          if (hit) { ret = side === 'back' ? backRet(up, mp) : layRet(dn, mp); break }
+          if (j >= inAt + 12 || j === 120) { ret = side === 'back' ? backRet(up, s.pl[j]) : layRet(dn, s.pb[j]); break }
+        }
+        if (ret !== null) (strictMode ? strict : loose).push(ret)
+      }
+    }
+  }
+  return { flicker: abN ? aba / abN : NaN, rev5: nz ? rev / nz : NaN, revMin: mNz ? mRev / mNz : NaN, vr: lags.map((k, i) => v[i] / (k * v[0])), loose, strict }
+}
+
+// Your recordings measured by exactly the same code as the simulated feeds.
+export function feedTargets(NS: Obs[]): FeedTargets | null {
+  if (NS.length < 50) return null
+  const st = noiseStats(NS)
+  const avg = (xs: number[]) => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN
+  return { flicker: st.flicker, rev5: st.rev5, vr10: st.vr[1], vr60: st.vr[3], vr300: st.vr[5], loose: avg(st.loose), strict: avg(st.strict) }
+}
+export type FeedTargets = { flicker: number; rev5: number; vr10: number; vr60: number; vr300: number; loose: number; strict: number }
+function feedSection(cal: SimCalibration, sigma: number, real: FeedTargets | null, helpers: { pct: (x: number, d?: number) => string; pfmt: (p: number) => string; pOf: (t: number) => number; tStat: (xs: number[]) => number; table: (h: string[], rows: (string | number)[][]) => string }): string[] {
+  const { pct, pfmt, pOf, tStat, table } = helpers
+  const avg = (xs: number[]) => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN
+  const rr = (xs: number[]) => xs.length ? `${pct(avg(xs), 2)}${xs.length > 2 ? ` (p ${pfmt(pOf(tStat(xs)))})` : ''}` : '–'
+  const pc = (x: number) => Number.isNaN(x) ? '–' : `${Math.round(x * 100)}%`
+  const L = ['', '**The delayed-feed test.** Betfair\'s free key sends prices from a variable 1 to 60 seconds ago. Here two simulated markets are watched the way your recorder watches the real one (every 5 seconds for the last 10 minutes), through three kinds of feed: **live** (no delay), **random delay** (each response a fresh 1 to 60 seconds old) and **drifting delay** (the delay wanders). Then they\'re measured exactly as the scout measures your recordings. The **plain market** has no traders who push prices too far and pull them back: just random noise and informed money. The **snap-back market** has herding and value traders (one of the worlds above that looked like yours). If the plain market seen through a delayed feed looks like your recordings, the snap-back in your data is the feed, not the market, and the noise-band profit isn\'t real.', '']
+  const rows: (string | number)[][] = []
+  if (real) rows.push(['**Your recordings**', pc(real.flicker), pc(real.rev5), real.vr10.toFixed(2), real.vr60.toFixed(2), real.vr300.toFixed(2), `${pct(real.loose, 2)}`, `${pct(real.strict, 2)}`])
+  const worlds = [
+    { name: 'Plain market', informed: 0.3, herd: 0, value: 0 },
+    { name: 'Snap-back market', informed: 0.15, herd: 0.4, value: 0.5 },
+  ]
+  const verdicts: { name: string; feed: string; dist: number }[] = []
+  for (const w of worlds) {
+    const run = runWorld({ record: true, informed: w.informed, delay: 5, herd: w.herd, value: w.value, races: 60, seed: 4242 + Math.round(w.value * 10), rate: 0.6, depth: cal.topSize, sigma, jumpP: 0.01, jumpSd: 0.12 })
+    for (const [feed, skip, label] of [['live', false, 'live'], ['random', false, 'random delay'], ['random', true, 'random delay, recorder skips out-of-order'], ['drifting', false, 'drifting delay']] as const) {
+      const r = rngFrom(777)
+      const NS: Obs[] = []
+      for (const race of run.recorded) for (const tape of race) { const o = observe(tape, feed, skip, r); if (o) NS.push(o) }
+      const st = noiseStats(NS)
+      rows.push([`${w.name}, ${label}`, pc(st.flicker), pc(st.rev5), st.vr[1].toFixed(2), st.vr[3].toFixed(2), st.vr[5].toFixed(2), rr(st.loose), rr(st.strict)])
+      if (real) verdicts.push({ name: w.name, feed: label, dist: Math.abs(st.flicker - real.flicker) / 0.1 + Math.abs(st.rev5 - real.rev5) / 0.1 + Math.abs(st.vr[1] - real.vr10) / 0.15 + Math.abs(st.vr[3] - real.vr60) / 0.1 + Math.abs(st.vr[5] - real.vr300) / 0.05 })
+    }
+  }
+  L.push(table(['Market and feed', 'Flicker (A → B → A)', '5-second moves reversed', 'Movement ratio, 10 s', '1 min', '5 min', 'Noise band, loose fills', 'Noise band, strict fills'], rows), '')
+  if (real && verdicts.length) {
+    const best = verdicts.slice().sort((a, b) => a.dist - b.dist)[0]
+    const plainDelayed = verdicts.filter(v => v.name === 'Plain market' && v.feed !== 'live').sort((a, b) => a.dist - b.dist)[0]
+    const snapLive = verdicts.find(v => v.name === 'Snap-back market' && v.feed === 'live')!
+    L.push(`**Closest match to your recordings: ${best.name.toLowerCase()}, ${best.feed}.** ${best.name === 'Plain market' && best.feed !== 'live'
+      ? 'A market with no snap-back traders, seen through a delayed feed, reproduces your recordings\' flicker and fast reversals. So the snap-back in your data is most likely the feed, and the noise-band profit on the free key\'s data isn\'t evidence of a real edge. Real-time data would show whether any real snap-back is left underneath.'
+      : best.name === 'Snap-back market' && best.feed !== 'live'
+        ? 'Your recordings look like a market with real snap-back, seen through the delayed feed. The feed adds flicker, but it doesn\'t explain everything: there seems to be real overshoot-and-return underneath, which is what the noise tactic needs. That makes the live key worth testing.'
+        : 'Your recordings look like a market watched live, which is unexpected for the free key: treat this comparison with caution.'} (How close each was: plain market through a delayed feed ${plainDelayed.dist.toFixed(1)}, snap-back market watched live ${snapLive.dist.toFixed(1)}; lower is closer.)`, '')
+  }
+  return L
+}
+
+export function simulatorLines(cal: SimCalibration, real: FeedTargets | null, helpers: { pct: (x: number, d?: number) => string; pfmt: (p: number) => string; pOf: (t: number) => number; tStat: (xs: number[]) => number; table: (h: string[], rows: (string | number)[][]) => string }): string[] {
   const { pct, pfmt, pOf, tStat, table } = helpers
   const avg = (xs: number[]) => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN
   const rr = (xs: number[]) => xs.length ? `${pct(avg(xs), 2)}${xs.length > 2 ? ` (p ${pfmt(pOf(tStat(xs)))})` : ''}` : '–'
@@ -223,6 +359,7 @@ export function simulatorLines(cal: SimCalibration, helpers: { pct: (x: number, 
   L.push(nPlaus
     ? `**In the ${nPlaus} world${nPlaus === 1 ? '' : 's'} that look like the real market**: noise band ${rr(plausibleBand)}, join both sides ${rr(plausibleJoin)}. ${avg(plausibleBand) > 0 ? 'The noise tactic pays in market conditions like yours, which makes it worth testing on real-time data (the live key).' : 'The noise tactic loses in market conditions like yours: the informed money that moves real prices takes too much from offers resting at the edges.'}`
     : '**None of these worlds matched the recordings closely**, so the simulator can\'t yet say which kind of market Betfair is. Read the table as a map: where offering pays and where it doesn\'t.', '')
+  L.push(...feedSection(cal, sigma, real, helpers))
   L.push('A simulation shows what happens under its assumptions, not what the real market is. Its use: it tells you what the real market would have to be like for offering to pay, and real-time data can then check that before any money goes on it.', '')
   return L
 }

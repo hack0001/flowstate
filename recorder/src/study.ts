@@ -28,7 +28,7 @@ import { HISTORY_BUCKET, expandHistory, historyPath, type HistDay, type HistInde
 import { pickPath, OFF } from '../../lib/betfair/insights'
 import { ladderMid, priceAtIndex, tickDown, tickIndex, tickUp, ticksBetween } from '../../lib/betfair/ticks'
 import { footballBenter, overUnderBlend, racingBenter, selfTest, type Deps } from './benter'
-import { simulatorLines } from './simulator'
+import { simulatorLines, feedTargets } from './simulator'
 import { horseImplied, impliedSection, solveGrid, placeRacesOf, racingPricePath, winVsPlace, type PlaceRace } from './implied'
 
 const C = 0.05                                      // commission on net winnings
@@ -1978,8 +1978,18 @@ function fillLines(F: Map<string, { n: number; within: number[]; after: number[]
   return L
 }
 
+// The noise band over minutes: is there real overshoot-and-return at the 1 to 5 minute scale, where the delayed feed matters less?
+function slowBandLines(SB: Map<string, { loose: number[]; strict: number[]; tried: number }>): string[] {
+  const rr = (xs: number[]) => xs.length ? `${pct(avg(xs), 2)}${xs.length > 2 ? ` (p ${pfmt(pOf(tStat(xs)))})` : ''}` : '–'
+  const rows: (string | number)[][] = []
+  for (const k of [1, 1.5]) for (const W of [3, 5]) { const c = SB.get(`${k}|${W}`); if (!c?.tried) continue; rows.push([`${k} × the noise from the average, wait ${W} min`, c.tried.toLocaleString('en-GB'), `${Math.round(c.loose.length / c.tried * 100)}%`, rr(c.loose), `${Math.round(c.strict.length / c.tried * 100)}%`, rr(c.strict)]) }
+  return ['', '### The slow noise band (minutes, not seconds)', '',
+    'The delayed-feed test showed that the fast back-and-forth in the recordings is mostly the free key\'s delay, but that prices still come back over 1 to 5 minutes more than the delay explains. This tests the noise band at that slower pace, using the minute-by-minute prices from 45 minutes to the off: the true price is a 5-minute average, the noise is the typical gap between the price and that average over the last 10 minutes, and every 3 minutes an offer to back rests at the average plus 1 or 1.5 times the noise and an offer to lay at the average minus it (never inside the spread). Whichever fills first, the exit is offered at the average; if it hasn\'t filled after the same wait, take the price on offer (or at the off). **Loose**: filled if one minute\'s snapshot reaches your price. **Strict**: two minutes in a row, so a single stale snapshot can\'t fill it. Returns per £1 after commission, per filled trade.', '',
+    rows.length ? table(['Band and wait', 'Offers', 'Loose: filled', 'Loose: return', 'Strict: filled', 'Strict: return'], rows) : 'Not enough recordings yet.', '']
+}
+
 // ---- signal and noise, the electrical engineer's way of measuring a wobbling line, on the last 10 minutes at 5-second steps.
-type NoiseSeries = { band: string; pb: Float64Array; pl: Float64Array; sb: Float64Array; sl: Float64Array; lt: Float64Array }
+type NoiseSeries = { band: string; day: string; pb: Float64Array; pl: Float64Array; sb: Float64Array; sl: Float64Array; lt: Float64Array }
 function noiseLines(NS: NoiseSeries[]): string[] {
   const L = ['', '### Signal and noise (the engineer\'s view of volatility)', '',
     'An engineer sees a wobbling line as a slow **signal** (where the price is really going) with fast **noise** on top (wobble that goes back and forth). The noise is what resting entry and exit orders can harvest without predicting direction; the signal is what runs you over. These tests use the last 10 minutes before the off, where the recorder saves every 5 seconds, on the real midpoint (always a real ladder price) and, for comparison, the last traded price. Top six runners 30 minutes out.', '']
@@ -2000,11 +2010,14 @@ function noiseLines(NS: NoiseSeries[]): string[] {
   for (const s of NS) for (let i = 1; i < 120; i++) for (const [f, k] of [[mid, 'm'], [ltpT, 'l']] as const) { const d1 = f(s, i) - f(s, i - 1), d2 = f(s, i + 1) - f(s, i); if (Number.isNaN(d1) || Number.isNaN(d2) || !d1) continue; if (k === 'm') { nzM++; if (d2 && Math.sign(d2) !== Math.sign(d1)) revM++ } else { nzL++; if (d2 && Math.sign(d2) !== Math.sign(d1)) revL++ } }
   // flicker: a 5-second move that goes back to exactly the same price at the next snapshot (A → B → A)
   let aba = 0, abN = 0
-  for (const s of NS) for (let i = 1; i < 120; i++) { const a = mid(s, i - 1), b = mid(s, i), c = mid(s, i + 1); if (Number.isNaN(a) || Number.isNaN(b) || Number.isNaN(c) || a === b) continue; abN++; if (c === a) aba++ }
+  const flick = (sel: NoiseSeries[]) => { let y = 0, n = 0; for (const s of sel) for (let i = 1; i < 120; i++) { const a = mid(s, i - 1), b = mid(s, i), c = mid(s, i + 1); if (Number.isNaN(a) || Number.isNaN(b) || Number.isNaN(c) || a === b) continue; n++; if (c === a) y++ } return [y, n] }
+  ;[aba, abN] = flick(NS)
+  // the recorder started skipping out-of-order responses on 4 December 2026: compare flicker before and after
+  const [fb, nb0] = flick(NS.filter(s => s.day <= '2026-12-04')), [fa, na] = flick(NS.filter(s => s.day > '2026-12-04'))
   L.push('**1. Frequency analysis: how much movement at each timescale.** For a price that just wanders (a random walk), the typical squared move grows in step with time: twice the time, twice the squared move. The ratio below compares each timescale with 5 seconds scaled up. **Under 1** means the fast moves partly cancel out: noise that comes back, which offering can harvest. **Over 1** means moves build on each other: trends, which run resting orders over. **About 1**: just wandering.', '',
     table(['Over', 'Squared move, midpoint (ticks²)', 'Ratio to 5 seconds scaled up: midpoint', 'Squared move, last traded', 'Ratio: last traded'],
       lags.map((k, i) => [lagName(k), vm[i].toFixed(2), (vm[i] / (k * vm[0])).toFixed(2), vl[i].toFixed(2), (vl[i] / (k * vl[0])).toFixed(2)])), '',
-    `5-second moves reversed by the next 5 seconds: midpoint ${pc(revM, nzM)} of ${nzM.toLocaleString('en-GB')} moves, last traded ${pc(revL, nzL)}. Well over a third reversing straight away is the sign of noise (on the last traded price, much of it is trades landing on the back side, then the lay side). **Flicker check:** ${pc(aba, abN)} of midpoint moves went back to exactly the same price 5 seconds later (A → B → A). A very high share can mean the data is flickering (for example, delayed responses arriving out of order, or tiny amounts appearing and vanishing at the top of the book) rather than prices really moving; the stricter trade test below guards against that.`, '')
+    `5-second moves reversed by the next 5 seconds: midpoint ${pc(revM, nzM)} of ${nzM.toLocaleString('en-GB')} moves, last traded ${pc(revL, nzL)}. Well over a third reversing straight away is the sign of noise (on the last traded price, much of it is trades landing on the back side, then the lay side). **Flicker check:** ${pc(aba, abN)} of midpoint moves went back to exactly the same price 5 seconds later (A → B → A). A very high share can mean the data is flickering (for example, delayed responses arriving out of order, or tiny amounts appearing and vanishing at the top of the book) rather than prices really moving; the stricter trade test below guards against that. **Before and after the recorder's fix** (from 4 December it skips responses that arrive out of order): races up to 4 December ${pc(fb, nb0)} of ${nb0.toLocaleString('en-GB')} moves, races since ${pc(fa, na)} of ${na.toLocaleString('en-GB')}. A big drop means the delayed feed was causing most of the flicker and the newer recordings are cleaner.`, '')
 
   // 2. RMS: how big the noise and the signal are, by price band (the local-level fit)
   const bands = ['under 3', '3 to 6', '6 to 15', '15+']
@@ -2570,6 +2583,8 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
   let qTraded = 0
   // signal and noise: each top-six runner's last 10 minutes on a 5-second grid (see noiseLines)
   const NS: NoiseSeries[] = []
+  // the slow noise band: the same idea over minutes instead of seconds (see slowBandLines)
+  const SB = new Map<string, { loose: number[]; strict: number[]; tried: number }>()
   // the random-order experiment: thousands of offers with every setting chosen at random (see labLines)
   const LAB: LabRow[] = []
   // the chance of a resting order filling, by when, how busy, where it sits and how fills are judged
@@ -2884,7 +2899,7 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
             if (cur?.[1] && cur[3]) { g.pb[i] = cur[1]; g.pl[i] = cur[3]; g.sb[i] = cur[2]; g.sl[i] = cur[4]; g.lt[i] = cur[5] ?? NaN }
           }
           const p10 = g.pb[0]
-          if (seen >= 60 && p10 > 1) NS.push({ ...g, band: p10 < 3 ? 'under 3' : p10 < 6 ? '3 to 6' : p10 < 15 ? '6 to 15' : '15+' })
+          if (seen >= 60 && p10 > 1) NS.push({ ...g, day: m.start_at.slice(0, 10), band: p10 < 3 ? 'under 3' : p10 < 6 ? '3 to 6' : p10 < 15 ? '6 to 15' : '15+' })
         }
         // ---- the random-order experiment. 40 orders per race, every setting random: which of the top eight runners,
         // when (60 to 2 minutes out), back first or lay first, where the entry rests (join the queue on your side,
@@ -3048,6 +3063,51 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
             for (let j = t - 1; j >= t - 10; j--) if (km[j] < lo - 1 || km[j] > hi + 1) { stayed = 0; break }
             V.stab[cls][0]++; V.stab[cls][1] += stayed; V.stab[cls][2] += Math.abs(km[t - 10] - km[t])
           }
+          // 7. the slow noise band: a 5-minute average as the true price, the typical size of the wobble around it over
+          // the last 10 minutes as the noise, offers at the average ± 1 or 1.5 × the noise, exit at the average
+          {
+            const f = new Float64Array(61).fill(NaN), a = 1 - Math.exp(-1 / 5)
+            const backRet = (inP: number, outP: number) => { const g = inP / outP - 1; return g > 0 ? g * (1 - C) : g }
+            const layRet = (inP: number, outP: number) => { const g = 1 - inP / outP; return g > 0 ? g * (1 - C) : g }
+            let e = NaN
+            for (let t = 60; t >= 0; t--) { if (!Number.isNaN(km[t])) e = Number.isNaN(e) ? km[t] : e + a * (km[t] - e); f[t] = e }
+            const px = (t: number) => byMin.get(t)?.get(id)
+            for (const k of [1, 1.5]) for (const W of [3, 5]) {
+              const cell = SB.get(`${k}|${W}`) ?? { loose: [], strict: [], tried: 0 }; SB.set(`${k}|${W}`, cell)
+              for (let t = 45; t >= W * 2 + 1; t -= 3) {
+                const p0 = px(t)
+                if (!p0?.back || !p0.lay || Number.isNaN(f[t])) continue
+                let q = 0, n = 0
+                for (let j = t; j < t + 10; j++) if (!Number.isNaN(km[j]) && !Number.isNaN(f[j])) { q += (km[j] - f[j]) ** 2; n++ }
+                if (n < 8) continue
+                const nz = Math.sqrt(q / n)
+                if (nz < 0.5) continue
+                const bI = tickIndex(p0.back), lI = tickIndex(p0.lay), mI = Math.round(f[t])
+                const upI = Math.max(lI, Math.round(f[t] + k * nz)), dnI = Math.min(bI, Math.round(f[t] - k * nz))
+                if (upI <= mI || dnI >= mI) continue
+                const up = priceAtIndex(upI), dn = priceAtIndex(dnI), mp = priceAtIndex(mI)
+                cell.tried++
+                for (const strictMode of [false, true]) {
+                  const okB = (j: number) => (px(j)?.back ?? 0) >= up, okL = (j: number) => { const l = px(j)?.lay; return !!l && l <= dn }
+                  let side: 'back' | 'lay' | null = null, inAt = -1
+                  for (let j = t - 1; j >= t - W; j--) {
+                    if (strictMode ? okB(j + 1 === t ? -1 : j + 1) && okB(j) : okB(j)) { side = 'back'; inAt = j; break }
+                    if (strictMode ? okL(j + 1 === t ? -1 : j + 1) && okL(j) : okL(j)) { side = 'lay'; inAt = j; break }
+                  }
+                  if (!side) continue
+                  let ret: number | null = null
+                  for (let j = inAt - 1; j >= 0; j--) {
+                    const pj = px(j), pp = px(j + 1)
+                    const exB = (x?: Mid) => !!x?.lay && x.lay <= mp, exL = (x?: Mid) => (x?.back ?? 0) >= mp
+                    const hit = side === 'back' ? (strictMode ? exB(pp) && exB(pj) && j + 1 !== inAt : exB(pj)) : (strictMode ? exL(pp) && exL(pj) && j + 1 !== inAt : exL(pj))
+                    if (hit) { ret = side === 'back' ? backRet(up, mp) : layRet(dn, mp); break }
+                    if (j <= inAt - W || j === 0) { const out = side === 'back' ? (pj?.lay ?? atOff.get(id)?.lay) : (pj?.back ?? atOff.get(id)?.back); if (out) ret = side === 'back' ? backRet(up, out) : layRet(dn, out); break }
+                  }
+                  if (ret !== null) (strictMode ? cell.strict : cell.loose).push(ret)
+                }
+              }
+            }
+          }
         }
       }
       // jockey plus market support: did the horse shorten or drift (midpoint) in the last 5 minutes? Back at SP.
@@ -3079,6 +3139,7 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
   L.push(...quotingLines(Q, qTraded))
   L.push(...fillLines(F))
   L.push(...noiseLines(NS))
+  L.push(...slowBandLines(SB))
   // the market simulator, calibrated to what the delayed feed measures accurately: minute-level movement and reversal in
   // the last 15 minutes, and the money at the top of the book
   try {
@@ -3089,7 +3150,7 @@ async function recordingsStudy(db: SupabaseClient): Promise<string[]> {
     tops.sort((a, b) => a - b)
     if (mv.length > 500 && revN > 100 && tops.length > 100) {
       log.info('Scout: market simulator')
-      L.push(...simulatorLines({ ticksPerMin: avg(mv), revMin: revY / revN, topSize: Math.max(20, Math.min(2000, tops[Math.floor(tops.length / 2)])) }, { pct, pfmt, pOf, tStat, table }))
+      L.push(...simulatorLines({ ticksPerMin: avg(mv), revMin: revY / revN, topSize: Math.max(20, Math.min(2000, tops[Math.floor(tops.length / 2)])) }, feedTargets(NS), { pct, pfmt, pOf, tStat, table }))
     }
   } catch (e) { log.warn('Simulator skipped:', errText(e)); L.push('', '### The market simulator', '', `Skipped: ${errText(e)}`) }
   L.push(...labLines(LAB))
