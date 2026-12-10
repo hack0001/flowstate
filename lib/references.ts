@@ -48,7 +48,17 @@ export type ReferenceClip = {
   created_at: string
 }
 
+// Columns added by later migrations → which file adds them (a missing column means that file hasn't been run).
+const COLUMN_MIGRATION: [RegExp, string][] = [
+  [/audio_notes|audio_sheet_path|audio_bpm|audio_onsets|has_audio|'audio' column/i, '074_motion_audio.sql'],
+  [/frame_sheets|recording_path|frames_fps|frames_count|output_url/i, '073_clip_frames.sql'],
+]
+
 function explain(msg: string): string {
+  if (/column/i.test(msg) && /schema cache|does not exist|PGRST204/i.test(msg)) {
+    const file = COLUMN_MIGRATION.find(([re]) => re.test(msg))?.[1]
+    if (file) return `Database is missing a newer column (${msg}). Run supabase/migrations/${file} in the Supabase SQL editor; it's safe to re-run and ends by refreshing the API.`
+  }
   if (/schema cache|does not exist|PGRST205/i.test(msg))
     return `Reference Bank tables not found (${msg}). Run supabase/migrations/060_motion_references.sql in the Supabase SQL editor; it ends by refreshing the API.`
   if (/Bucket not found/i.test(msg))

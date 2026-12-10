@@ -22,7 +22,8 @@ export const GOLD_RESERVES_RACE: RaceContent = {
   subtitle: 'official gold reserves · tonnes · 1950–2026',
   unit: ' t',
   names: gold.names,
-  colors: {US: '#5B8DEF', DE: '#E9C46A', IT: '#81B29A', FR: '#9C89B8', CN: '#E5544B', RU: '#E07A5F', CH: '#C9ADA7', GB: '#56CFE1', IN: '#F4A261', JP: '#D88C9A', NL: '#EF8354', BE: '#7FB7BE', TR: '#A3B18A', PL: '#B5838D', PT: '#6A994E', CA: '#8AB17D', VE: '#F2CC8F', TW: '#90BE6D'},
+  // vivid on dark: fully saturated, bright enough to read against #16181C
+  colors: {US: '#3D7BFF', DE: '#FFC21A', IT: '#00D68F', FR: '#A066FF', CN: '#FF2D3D', RU: '#FF7A1A', CH: '#FF3DA5', GB: '#1FD1FF', IN: '#FF9F1C', JP: '#FF6B9A', NL: '#FF8A3D', BE: '#2EE6D6', TR: '#9BE22D', PL: '#FF4D6D', PT: '#22E07A', CA: '#FF5A4F', VE: '#FFE14D', TW: '#5C9DFF', AT: '#C77DFF', ES: '#FF7043', ZA: '#19D3A2', BR: '#5CE65C', CU: '#3DB2FF', ID: '#E040FB', AR: '#7FDBFF'},
   steps: gold.steps as unknown as RaceContent['steps'],
   topN: 10,
   events: [
