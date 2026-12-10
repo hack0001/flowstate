@@ -12,6 +12,7 @@ export type RaceTicker = {label: string; prefix?: string; suffix?: string; value
 export type RaceContent = {
   brand: string; title1: string; title2: string; highlight: string; subtitle: string;
   unit: string;                       // after values, e.g. " t"
+  prefix?: string;                    // before values, e.g. "$"
   names: Record<string, string>;      // key → display name
   colors?: Record<string, string>;    // optional fixed colours per key
   steps: RaceStep[];
@@ -60,7 +61,7 @@ function timeline(c: RaceContent) {
   return {total, at, endF, cardF: endF + 6, pos};
 }
 
-const fmt = (v: number, unit: string) => `${Math.round(v).toLocaleString('en-US')}${unit}`;
+const fmt = (v: number, unit: string, prefix = '') => `${prefix}${Math.round(v).toLocaleString('en-US')}${unit}`;
 
 export const RankingRace: React.FC<{content: RaceContent}> = ({content: c}) => {
   ensureFonts();
@@ -142,7 +143,7 @@ export const RankingRace: React.FC<{content: RaceContent}> = ({content: c}) => {
             <div key={r.key} style={{position: 'absolute', top: y, left: 0, width: W, height: ROW.h, opacity: fade}}>
               <div style={{position: 'absolute', left: ROW.x, width: ROW.nameW - 20, top: 0, height: ROW.h, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', fontSize: 30, fontWeight: 800, color: light ? TH.text : col, letterSpacing: '0.01em'}}>{c.names[r.key]}</div>
               <div style={{position: 'absolute', left: ROW.x + ROW.nameW, top: 8, height: ROW.h - 16, width: w, background: col, borderRadius: 8}} />
-              <div style={{position: 'absolute', left: ROW.x + ROW.nameW + w + 14, top: 0, height: ROW.h, display: 'flex', alignItems: 'center', fontSize: 30, fontWeight: 700, fontVariantNumeric: 'tabular-nums'}}>{fmt(r.v, c.unit)}</div>
+              <div style={{position: 'absolute', left: ROW.x + ROW.nameW + w + 14, top: 0, height: ROW.h, display: 'flex', alignItems: 'center', fontSize: 30, fontWeight: 700, fontVariantNumeric: 'tabular-nums'}}>{fmt(r.v, c.unit, c.prefix)}</div>
             </div>
           );
         })}

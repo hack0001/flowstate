@@ -9,9 +9,9 @@ import {S7_CLIPS} from '../kit/s7/Section7';
 import {S8_CLIPS} from '../kit/s8/Section8';
 import {setAccent, AccentName} from '../kit/system/tokens';
 import {PriceEveryYear, priceLen, type PriceContent} from '../templates/price-every-year/PriceEveryYear';
-import {GOLD_VS_INFLATION} from '../templates/price-every-year/presets';
+import {GOLD_VS_INFLATION, US_DEBT, HOUSE_IN_GOLD} from '../templates/price-every-year/presets';
 import {RankingRace, raceLen, type RaceContent} from '../templates/ranking-race/RankingRace';
-import {GOLD_RESERVES_RACE, GOLD_RESERVES_RACE_LIGHT} from '../templates/ranking-race/presets';
+import {GOLD_RESERVES_RACE, GOLD_RESERVES_RACE_LIGHT, TREASURY_HOLDERS_RACE} from '../templates/ranking-race/presets';
 
 // Accent is set before any child computes colours, so each composition renders in its video's accent.
 const withAccent = (accent: AccentName, C: React.FC) => { const W: React.FC = () => { setAccent(accent); return <C />; }; return W; };
@@ -43,6 +43,9 @@ export const Root: React.FC = () => (
       <Composition id="Short-GoldReserves" component={RankingRace} defaultProps={{content: GOLD_RESERVES_RACE}} durationInFrames={raceLen(GOLD_RESERVES_RACE)} fps={30} width={1080} height={1920} />
       <Composition id="Short-GoldReservesLight" component={RankingRace} defaultProps={{content: GOLD_RESERVES_RACE_LIGHT}} durationInFrames={raceLen(GOLD_RESERVES_RACE_LIGHT)} fps={30} width={1080} height={1920} />
       <Composition id="Short-GoldReservesLight30" component={RankingRace} defaultProps={{content: {...GOLD_RESERVES_RACE_LIGHT, seconds: 30}}} durationInFrames={raceLen({...GOLD_RESERVES_RACE_LIGHT, seconds: 30})} fps={30} width={1080} height={1920} />
+      <Composition id="Short-USDebt" component={PriceEveryYear} defaultProps={{content: US_DEBT}} durationInFrames={priceLen(US_DEBT)} fps={30} width={1080} height={1920} />
+      <Composition id="Short-HouseInGold" component={PriceEveryYear} defaultProps={{content: HOUSE_IN_GOLD}} durationInFrames={priceLen(HOUSE_IN_GOLD)} fps={30} width={1080} height={1920} />
+      <Composition id="Short-TreasuryHolders" component={RankingRace} defaultProps={{content: TREASURY_HOLDERS_RACE}} durationInFrames={raceLen(TREASURY_HOLDERS_RACE)} fps={30} width={1080} height={1920} />
       <Composition id="Short-GoldReserves30" component={RankingRace} defaultProps={{content: {...GOLD_RESERVES_RACE, seconds: 30}}} durationInFrames={raceLen({...GOLD_RESERVES_RACE, seconds: 30})} fps={30} width={1080} height={1920} />
     </Folder>
     <Folder name="Video01-Section7">

@@ -49,3 +49,44 @@ export const PRICE_PRESETS = [
   {id: 'gold-vs-inflation', name: 'Gold vs inflation (1913–2026)', content: GOLD_VS_INFLATION},
   {id: 'blank', name: 'Blank — paste your own data', content: BLANK_PRICE},
 ];
+
+// ── US national debt every year (Treasury via FRED GFDEBTN, $ millions) ──
+import debt from '../../kit/shorts/usDebt.data.json';
+export const US_DEBT: PriceContent = {
+  brand: 'SOUND MONEY', title1: 'THE US NATIONAL', title2: 'DEBT EVERY YEAR', highlight: 'DEBT',
+  subtitle: 'total public debt · 1966–2026',
+  prefix: '$', suffix: '', format: 'big', unitScale: 1e6, accentHex: '#FF3B4E',
+  labelA: 'US DEBT', useB: false, labelB: '', compareText: '', aheadText: '', behindText: '',
+  rows: debt.rows,
+  events: [
+    {y: 1971, text: 'GOLD WINDOW CLOSED', d: 3, red: true},
+    {y: 1981, text: 'PASSES $1 TRILLION', d: 3},
+    {y: 2008, text: 'BANK BAILOUTS', d: 3, red: true},
+    {y: 2017, text: 'PASSES $20 TRILLION', d: 2},
+    {y: 2020, text: 'COVID: +$4.5T IN ONE YEAR', d: 3, red: true},
+  ],
+  seconds: 60, accent: 'red',
+  endKicker: '{a0} → {a1} SINCE {y0}', endA: '×{ax}', endB: '',
+  source: 'Total public debt outstanding at year end (US Treasury Fiscal Service, via FRED GFDEBTN). 2026 = end of June, latest published.',
+};
+
+// ── A new US house priced in gold (FRED MSPUS ÷ yearly gold price) ──
+import house from '../../kit/shorts/houseInGold.data.json';
+export const HOUSE_IN_GOLD: PriceContent = {
+  brand: 'SOUND MONEY', title1: 'A NEW US HOUSE', title2: 'PRICED IN GOLD', highlight: 'GOLD',
+  subtitle: 'median new home · ounces of gold · 1963–2026',
+  prefix: '', suffix: ' oz', decimals: 0, accentHex: '#FFC21A',
+  labelA: 'IN GOLD (oz)', useB: true, bMode: 'separate', bColor: '#22E07A', prefixB: '$', decimalsB: 0,
+  labelB: 'IN DOLLARS', compareText: 'in dollars:', aheadText: '', behindText: '',
+  rows: house.rows.map(r => ({y: r.y, a: r.b, b: r.a})),
+  events: [
+    {y: 1970, text: 'PEAK: 652 OZ', d: 1},
+    {y: 1971, text: 'GOLD WINDOW CLOSED', d: 3, red: true},
+    {y: 2001, text: 'GOLD AT $271: 639 OZ', d: 3},
+    {y: 2008, text: 'HOUSING CRASH', d: 3, red: true},
+    {y: 2025, text: 'LOWEST ON RECORD', d: 2},
+  ],
+  seconds: 60, accent: 'gold',
+  endKicker: 'SINCE {y0}', endA: 'GOLD: {a0} → {a1}', endB: 'DOLLARS: {b0} → {b1}',
+  source: 'Median sales price of new houses sold, yearly average (Census/HUD via FRED MSPUS; 2026 = Q1–Q3) ÷ yearly average gold price (WGC/World Bank; 2026 = Jan–Nov).',
+};

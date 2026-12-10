@@ -33,6 +33,14 @@ export type PriceContent = {
   endA: string;                  // e.g. "GOLD {ax}×"  ({ax} / {bx} = multipliers, {y0} = first year)
   endB: string;                  // e.g. "PRICES {bx}×"
   source: string;                // small source line (always say where the numbers come from)
+  // Optional styling / formats (all off by default, so older content renders the same)
+  accentHex?: string;            // vivid accent colour, overrides `accent`
+  bColor?: string;               // colour of the comparison line/counter (default: text colour, dashed)
+  bMode?: 'same' | 'separate';   // separate = B has its own units and its own scale (e.g. house in ounces of gold)
+  prefixB?: string; suffixB?: string; decimalsB?: number;
+  decimals?: number;             // fixed decimals for A (default: 2 below 100, else 0)
+  format?: 'plain' | 'big';      // big = $329.3B / $39.46T (values in dollars)
+  unitScale?: number;            // multiply A by this before showing (e.g. 1e6 when data is in millions)
   music?: {title?: string; artist?: string; where?: string; bpm?: number | null; startAt?: string; notes?: string};
 };
 
@@ -73,7 +81,9 @@ const settle = (f: number, at: number) => ({
 export const PriceEveryYear: React.FC<{content: PriceContent}> = ({content: c}) => {
   ensureFonts();
   const f = useCurrentFrame();
-  const accent = BRAND[c.accent] ?? BRAND.gold;
+  const accent = c.accentHex || (BRAND[c.accent] ?? BRAND.gold);
+  const sep = c.bMode === 'separate';
+  const bCol = c.bColor || BRAND.text;
   const T = timeline(c);
   const {rows, y0, y1} = T;
   const useB = c.useB && rows.every(r => typeof r.b === 'number');
@@ -86,20 +96,30 @@ export const PriceEveryYear: React.FC<{content: PriceContent}> = ({content: c}) 
     const v0 = (r0[k] ?? 0) as number, v1 = (r1[k] ?? 0) as number;
     return v0 + (v1 - v0) * Math.min(1, Math.max(0, y - y0 - i));
   };
-  const money = (v: number) => `${c.prefix}${v < 100 ? v.toFixed(2) : Math.round(v).toLocaleString('en-US')}${c.suffix}`;
+  const big = (v: number) => v >= 1e12 ? `${(v / 1e12).toFixed(2)}T` : v >= 1e9 ? `${(v / 1e9).toFixed(1)}B` : v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : Math.round(v).toLocaleString('en-US');
+  const money = (v: number) => {
+    const x = v * (c.unitScale || 1);
+    return `${c.prefix}${c.format === 'big' ? big(x) : typeof c.decimals === 'number' ? x.toLocaleString('en-US', {minimumFractionDigits: c.decimals, maximumFractionDigits: c.decimals}) : x < 100 ? x.toFixed(2) : Math.round(x).toLocaleString('en-US')}${c.suffix}`;
+  };
+  const moneyB = (v: number) => sep
+    ? `${c.prefixB ?? ''}${v.toLocaleString('en-US', {minimumFractionDigits: c.decimalsB ?? 0, maximumFractionDigits: c.decimalsB ?? 0})}${c.suffixB ?? ''}`
+    : money(v);
   // Counters roll continuously between yearly figures and hit each real figure as its year arrives.
   const live = {a: val(yr, 'a'), b: useB ? val(yr, 'b') : 0};
   const ax = live.a / (rows[0].a || 1), bx = useB ? live.b / ((rows[0].b as number) || 1) : 0;
   const fx = (x: number) => x.toFixed(x < 10 ? 1 : 0);
+  const mult = (x: number) => x >= 1 ? `×${fx(x)}` : `−${Math.round((1 - x) * 100)}%`;
 
   // Chart: x spans first year → now, y rescales to the visible maximum.
   const past = rows.filter(r => r.y <= yr);
   const series = [...past, {y: yr, a: live.a, b: live.b}];
-  const ymax = Math.max(...series.map(r => Math.max(r.a, useB ? (r.b as number) : 0))) * 1.12 || 1;
+  const ymax = Math.max(...series.map(r => Math.max(r.a, useB && !sep ? (r.b as number) : 0))) * 1.12 || 1;
+  const ymaxB = sep && useB ? Math.max(...series.map(r => r.b as number)) * 1.12 || 1 : ymax;
   const span = Math.max(1, yr - y0);
   const X = (y: number) => CH.x + ((y - y0) / span) * CH.w;
   const Y = (v: number) => CH.y + CH.h - (v / ymax) * CH.h;
-  const path = (k: 'a' | 'b') => series.map((r, i) => `${i ? 'L' : 'M'}${X(r.y).toFixed(1)},${Y((r[k] ?? 0) as number).toFixed(1)}`).join(' ');
+  const YB = (v: number) => CH.y + CH.h - (v / ymaxB) * CH.h;
+  const path = (k: 'a' | 'b') => series.map((r, i) => `${i ? 'L' : 'M'}${X(r.y).toFixed(1)},${(k === 'b' ? YB : Y)((r[k] ?? 0) as number).toFixed(1)}`).join(' ');
   const area = `${path('a')} L${X(yr).toFixed(1)},${CH.y + CH.h} L${CH.x},${CH.y + CH.h} Z`;
 
   const ev = [...c.events].sort((p, q) => p.y - q.y).reverse().find(e => yr >= e.y && yr < e.y + (e.d || 2));
@@ -107,8 +127,12 @@ export const PriceEveryYear: React.FC<{content: PriceContent}> = ({content: c}) 
   const end = interpolate(f, [T.cardF, T.cardF + 14], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.bezier(0.16, 1, 0.3, 1)});
   const totalAx = rows[rows.length - 1].a / (rows[0].a || 1);
   const totalBx = useB ? (rows[rows.length - 1].b as number) / ((rows[0].b as number) || 1) : 0;
-  const fill = (s: string) => s.replace('{ax}', String(Math.round(totalAx))).replace('{bx}', String(Math.round(totalBx))).replace('{y0}', String(y0));
+  const last = rows[rows.length - 1];
+  const fill = (s: string) => s.replace('{ax}', String(Math.round(totalAx))).replace('{bx}', String(Math.round(totalBx))).replace('{y0}', String(y0))
+    .replace('{a0}', money(rows[0].a)).replace('{a1}', money(last.a))
+    .replace('{b0}', useB ? moneyB(rows[0].b as number) : '').replace('{b1}', useB ? moneyB(last.b as number) : '');
   const ahead = live.a >= live.b;
+  const endSize = (t: string) => Math.min(120, Math.floor(1500 / Math.max(1, t.length))); // long lines shrink to fit
   const chartIn = interpolate(f, [18, 30], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
 
   const title = (line: string) => {
@@ -137,33 +161,33 @@ export const PriceEveryYear: React.FC<{content: PriceContent}> = ({content: c}) 
         <>
           <div style={{position: 'absolute', top: 868, width: W, display: 'flex', justifyContent: 'center', gap: 18, alignItems: 'baseline', ...settle(f, 14)}}>
             <span style={{fontSize: 34, fontWeight: 600, opacity: 0.6}}>{c.compareText}</span>
-            <span style={{fontSize: 54, fontWeight: 800, fontVariantNumeric: 'tabular-nums'}}>{money(live.b)}</span>
+            <span style={{fontSize: 54, fontWeight: 800, fontVariantNumeric: 'tabular-nums', color: c.bColor || undefined}}>{moneyB(live.b)}</span>
           </div>
           <div style={{position: 'absolute', top: 936, width: W, textAlign: 'center', fontSize: 30, fontWeight: 700, fontVariantNumeric: 'tabular-nums', opacity: interpolate(f, [40, 52], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}) * (1 - end)}}>
-            <span style={{color: accent}}>{c.labelA.toLowerCase()} ×{fx(ax)}</span>
+            <span style={{color: accent}}>{c.labelA.replace(/\s*\(.*\)$/, '').toLowerCase()} {mult(ax)}</span>
             <span style={{opacity: 0.4}}>{'  ·  '}</span>
-            <span style={{opacity: 0.8}}>{c.labelB.replace(/\s*\(.*\)$/, '').toLowerCase()} ×{fx(bx)}</span>
+            <span style={{opacity: 0.8, color: c.bColor || undefined}}>{c.labelB.replace(/\s*\(.*\)$/, '').toLowerCase()} {mult(bx)}</span>
           </div>
         </>
       )}
       {!useB && (
         <div style={{position: 'absolute', top: 880, width: W, textAlign: 'center', fontSize: 34, fontWeight: 700, fontVariantNumeric: 'tabular-nums', opacity: interpolate(f, [40, 52], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}) * (1 - end)}}>
-          <span style={{color: accent}}>×{fx(ax)}</span><span style={{opacity: 0.6}}> since {y0}</span>
+          <span style={{color: accent}}>{mult(ax)}</span><span style={{opacity: 0.6}}> since {y0}</span>
         </div>
       )}
 
-      <svg width={W} height={1920} style={{position: 'absolute', inset: 0, opacity: chartIn * (1 - end * 0.65)}}>
+      <svg width={W} height={1920} style={{position: 'absolute', inset: 0, opacity: chartIn * (1 - end * 0.88)}}>
         <line x1={CH.x} x2={CH.x + CH.w} y1={CH.y + CH.h} y2={CH.y + CH.h} stroke={BRAND.text} strokeOpacity={0.18} strokeWidth={2} />
         <path d={area} fill={accent} fillOpacity={0.14} />
-        {useB && <path d={path('b')} fill="none" stroke={BRAND.text} strokeOpacity={0.75} strokeWidth={5} strokeDasharray="14 10" strokeLinejoin="round" />}
+        {useB && <path d={path('b')} fill="none" stroke={bCol} strokeOpacity={c.bColor ? 1 : 0.75} strokeWidth={c.bColor ? 7 : 5} strokeDasharray={c.bColor ? undefined : '14 10'} strokeLinejoin="round" strokeLinecap="round" />}
         <path d={path('a')} fill="none" stroke={accent} strokeWidth={7} strokeLinejoin="round" strokeLinecap="round" />
-        {useB && <circle cx={X(yr)} cy={Y(live.b)} r={9} fill={BRAND.base} stroke={BRAND.text} strokeWidth={4} />}
+        {useB && <circle cx={X(yr)} cy={YB(live.b)} r={c.bColor ? 12 : 9} fill={BRAND.base} stroke={bCol} strokeWidth={c.bColor ? 5 : 4} />}
         <circle cx={X(yr)} cy={Y(live.a)} r={12} fill={BRAND.base} stroke={accent} strokeWidth={5} />
       </svg>
       <div style={{position: 'absolute', top: CH.y - 66, left: CH.x, width: CH.w, display: 'flex', gap: 30, fontSize: 28, fontWeight: 700, opacity: chartIn * (1 - end)}}>
         <span style={{color: accent}}>━ {c.labelA}</span>
-        {useB && <span style={{opacity: 0.75}}>┅ {c.labelB}</span>}
-        {useB && <span style={{marginLeft: 'auto', color: ahead ? accent : BRAND.red, fontWeight: 800}}>{ahead ? c.aheadText : c.behindText}</span>}
+        {useB && <span style={{opacity: c.bColor ? 1 : 0.75, color: c.bColor || undefined}}>{c.bColor ? '━' : '┅'} {c.labelB}</span>}
+        {useB && !sep && <span style={{marginLeft: 'auto', color: ahead ? accent : BRAND.red, fontWeight: 800}}>{ahead ? c.aheadText : c.behindText}</span>}
       </div>
 
       {ev && end < 1 && (
@@ -177,8 +201,8 @@ export const PriceEveryYear: React.FC<{content: PriceContent}> = ({content: c}) 
 
       <div style={{position: 'absolute', top: CH.y + 40, width: W, textAlign: 'center', opacity: end, transform: `translateY(${(1 - end) * 40}px)`}}>
         <div style={{fontSize: 40, fontWeight: 700, opacity: 0.7}}>{fill(c.endKicker)}</div>
-        <div style={{fontSize: 120, fontWeight: 900, color: accent, lineHeight: 1.05}}>{fill(c.endA)}</div>
-        {useB && <div style={{fontSize: 120, fontWeight: 900, lineHeight: 1.05}}>{fill(c.endB)}</div>}
+        <div style={{fontSize: endSize(fill(c.endA)), fontWeight: 900, color: accent, lineHeight: 1.05}}>{fill(c.endA)}</div>
+        {useB && <div style={{fontSize: endSize(fill(c.endB)), fontWeight: 900, lineHeight: 1.05, color: c.bColor || undefined}}>{fill(c.endB)}</div>}
       </div>
 
       <div style={{position: 'absolute', top: 1560, left: CH.x, width: CH.w, fontFamily: F.plex, fontSize: 21, lineHeight: 1.45, opacity: 0.45}}>{c.source}</div>
