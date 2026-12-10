@@ -18,13 +18,29 @@ export function pickFps(durationS: number): number {
   return 2
 }
 
-function grab(src: CanvasImageSource, sw: number, sh: number, crop?: { x: number; y: number; w: number; h: number }): HTMLCanvasElement {
+function grab(src: CanvasImageSource, sw: number, sh: number, crop?: { x: number; y: number; w: number; h: number }): HTMLCanvasElement | null {
   const c = crop ?? { x: 0, y: 0, w: sw, h: sh }
+  if (!(sw > 0 && sh > 0 && c.w > 0 && c.h > 0)) return null // video has no picture yet (not decoded / not loaded)
   const w = FRAME_W, h = Math.max(1, Math.round(FRAME_W * (c.h / c.w)))
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h
   cv.getContext('2d')!.drawImage(src, c.x, c.y, c.w, c.h, 0, 0, w, h)
   return cv
 }
+
+/** Wait until the video has a decoded picture (videoWidth > 0), or give up after `ms`. */
+async function ready(v: HTMLVideoElement, ms = 10000) {
+  if (v.videoWidth > 0 && v.readyState >= 2) return true
+  if (v.preload === 'none') v.preload = 'auto'
+  if (v.readyState === 0) v.load()
+  const t0 = Date.now()
+  while (Date.now() - t0 < ms) {
+    if (v.videoWidth > 0 && v.readyState >= 2) return true
+    await new Promise(r => setTimeout(r, 100))
+  }
+  return v.videoWidth > 0
+}
+
+const NO_PICTURE = "The video hasn't loaded a picture yet, so no frames could be taken. Press play on the clip for a second, then try Make frames again. If it still fails, the file's video format can't be decoded by this browser: re-save it as an H.264 MP4 (e.g. Clipchamp → Export) and upload that."
 
 const seek = (v: HTMLVideoElement, t: number) => new Promise<void>(res => {
   const done = () => { v.removeEventListener('seeked', done); res() }
@@ -38,16 +54,19 @@ export async function framesFromVideo(video: HTMLVideoElement, start: number, en
   const fps = pickFps(end - start)
   const wasPaused = video.paused, back = video.currentTime
   video.pause()
+  if (!(await ready(video))) throw new Error(NO_PICTURE)
   const frames: Frame[] = []
   const n = Math.max(1, Math.floor((end - start) * fps) + 1)
   for (let i = 0; i < n; i++) {
     const t = Math.min(end, start + i / fps)
     await seek(video, Math.min(end, t + 0.5 / 30)) // aim at the middle of the frame so the decoder doesn't land on the previous one
-    frames.push({ t, canvas: grab(video, video.videoWidth, video.videoHeight) })
+    const cv = grab(video, video.videoWidth, video.videoHeight)
+    if (cv) frames.push({ t, canvas: cv })
     onProgress?.((i + 1) / n)
   }
   await seek(video, back)
   if (!wasPaused) video.play().catch(() => {})
+  if (!frames.length) throw new Error(NO_PICTURE)
   return { frames, fps }
 }
 
@@ -76,6 +95,7 @@ export async function recordRegion(target: HTMLElement, start: number, end: numb
   v.muted = true; v.playsInline = true; v.srcObject = stream
   await v.play()
   await new Promise(r => setTimeout(r, 250)) // let the first captured frames arrive
+  if (!(await ready(v, 5000))) { stream.getTracks().forEach(tr => tr.stop()); throw new Error('The screen recording started but no picture arrived. Try again and pick "This tab" in the share dialog.') }
 
   const cropFor = (): { x: number; y: number; w: number; h: number } | undefined => {
     if (cropped) return undefined
@@ -102,8 +122,8 @@ export async function recordRegion(target: HTMLElement, start: number, end: numb
     const tick = () => {
       const t = ctl.getTime()
       if (t >= next - 0.02 && t <= end + 0.05) {
-        frames.push({ t, canvas: grab(v, v.videoWidth, v.videoHeight, cropFor()) })
-        next = t + 1 / fps
+        const cv = grab(v, v.videoWidth, v.videoHeight, cropFor())
+        if (cv) { frames.push({ t, canvas: cv }); next = t + 1 / fps }
       }
       onProgress?.(Math.min(1, Math.max(0, (t - start) / (end - start))))
       if (t >= end || frames.length >= MAX_FRAMES) { resolve(); return }
@@ -119,7 +139,9 @@ export async function recordRegion(target: HTMLElement, start: number, end: numb
 }
 
 /** Lay frames out in labelled contact sheets (4 × 6). Returns JPEG blobs in order. */
-export async function makeSheets(frames: Frame[], start: number, title: string): Promise<Blob[]> {
+export async function makeSheets(allFrames: Frame[], start: number, title: string): Promise<Blob[]> {
+  const frames = allFrames.filter(f => f.canvas.width > 0 && f.canvas.height > 0)
+  if (!frames.length) throw new Error(NO_PICTURE)
   const per = SHEET_COLS * SHEET_ROWS
   const out: Blob[] = []
   const fh = frames[0]?.canvas.height ?? Math.round(FRAME_W * 9 / 16)
