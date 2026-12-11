@@ -67,6 +67,20 @@ export const US_DEBT: PriceContent = {
   ],
   seconds: 60, accent: 'red',
   endKicker: '{a0} → {a1} SINCE {y0}', endA: '×{ax}', endB: '',
+  eraKicker: 'FED CHAIR',
+  // Chair start dates as fractions of a year (yearly data points = end of year). Warsh: sworn in 22 May 2026,
+  // between the Dec 2025 and Jun 2026 data points, so ~0.8 of the way through the last segment.
+  eras: [
+    {from: 1951.2, label: 'WILLIAM McC. MARTIN', sub: '1951–1970'},
+    {from: 1970.08, label: 'ARTHUR BURNS', sub: '1970–1978'},
+    {from: 1978.2, label: 'G. WILLIAM MILLER', sub: '1978–1979'},
+    {from: 1979.6, label: 'PAUL VOLCKER', sub: '1979–1987'},
+    {from: 1987.6, label: 'ALAN GREENSPAN', sub: '1987–2006'},
+    {from: 2006.1, label: 'BEN BERNANKE', sub: '2006–2014'},
+    {from: 2014.1, label: 'JANET YELLEN', sub: '2014–2018'},
+    {from: 2018.1, label: 'JEROME POWELL', sub: '2018–2026'},
+    {from: 2025.8, label: 'KEVIN WARSH', sub: '2026–'},
+  ],
   source: 'Total public debt outstanding at year end (US Treasury Fiscal Service, via FRED GFDEBTN). 2026 = end of June, latest published.',
 };
 

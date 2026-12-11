@@ -41,6 +41,8 @@ export type PriceContent = {
   decimals?: number;             // fixed decimals for A (default: 2 below 100, else 0)
   format?: 'plain' | 'big';      // big = $329.3B / $39.46T (values in dollars)
   unitScale?: number;            // multiply A by this before showing (e.g. 1e6 when data is in millions)
+  eras?: {from: number; label: string; sub?: string}[]; // e.g. Fed chairs: label shown in the chart's empty top-left, dashed line at each change
+  eraKicker?: string;            // small line above the era label, e.g. FED CHAIR
   music?: {title?: string; artist?: string; where?: string; bpm?: number | null; startAt?: string; notes?: string};
 };
 
@@ -117,11 +119,16 @@ export const PriceEveryYear: React.FC<{content: PriceContent}> = ({content: c}) 
   const ymaxB = sep && useB ? Math.max(...series.map(r => r.b as number)) * 1.12 || 1 : ymax;
   const span = Math.max(1, yr - y0);
   const X = (y: number) => CH.x + ((y - y0) / span) * CH.w;
-  const Y = (v: number) => CH.y + CH.h - (v / ymax) * CH.h;
-  const YB = (v: number) => CH.y + CH.h - (v / ymaxB) * CH.h;
+  const PAD = c.eras?.length ? 130 : 0; // keep the chart's top strip clear for the era label
+  const Y = (v: number) => CH.y + CH.h - (v / ymax) * (CH.h - PAD);
+  const YB = (v: number) => CH.y + CH.h - (v / ymaxB) * (CH.h - PAD);
   const path = (k: 'a' | 'b') => series.map((r, i) => `${i ? 'L' : 'M'}${X(r.y).toFixed(1)},${(k === 'b' ? YB : Y)((r[k] ?? 0) as number).toFixed(1)}`).join(' ');
   const area = `${path('a')} L${X(yr).toFixed(1)},${CH.y + CH.h} L${CH.x},${CH.y + CH.h} Z`;
 
+  const eras = (c.eras ?? []).slice().sort((p, q) => p.from - q.from);
+  const eraI = eras.reduce((acc, e, i) => (yr >= e.from ? i : acc), -1);
+  const era = eraI >= 0 ? eras[eraI] : null;
+  const eraT = era ? f - T.frameAt(Math.max(y0, era.from)) : 0;
   const ev = [...c.events].sort((p, q) => p.y - q.y).reverse().find(e => yr >= e.y && yr < e.y + (e.d || 2));
   const evStart = ev ? T.frameAt(ev.y) : 0;
   const end = interpolate(f, [T.cardF, T.cardF + 14], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.bezier(0.16, 1, 0.3, 1)});
@@ -178,6 +185,9 @@ export const PriceEveryYear: React.FC<{content: PriceContent}> = ({content: c}) 
 
       <svg width={W} height={1920} style={{position: 'absolute', inset: 0, opacity: chartIn * (1 - end * 0.88)}}>
         <line x1={CH.x} x2={CH.x + CH.w} y1={CH.y + CH.h} y2={CH.y + CH.h} stroke={BRAND.text} strokeOpacity={0.18} strokeWidth={2} />
+        {eras.filter(e => e.from > y0 && e.from <= yr).map(e => (
+          <line key={e.from} x1={X(e.from)} x2={X(e.from)} y1={CH.y + PAD} y2={CH.y + CH.h} stroke={BRAND.text} strokeOpacity={0.22} strokeWidth={2} strokeDasharray="6 8" />
+        ))}
         <path d={area} fill={accent} fillOpacity={0.14} />
         {useB && <path d={path('b')} fill="none" stroke={bCol} strokeOpacity={c.bColor ? 1 : 0.75} strokeWidth={c.bColor ? 7 : 5} strokeDasharray={c.bColor ? undefined : '14 10'} strokeLinejoin="round" strokeLinecap="round" />}
         <path d={path('a')} fill="none" stroke={accent} strokeWidth={7} strokeLinejoin="round" strokeLinecap="round" />
@@ -190,8 +200,17 @@ export const PriceEveryYear: React.FC<{content: PriceContent}> = ({content: c}) 
         {useB && !sep && <span style={{marginLeft: 'auto', color: ahead ? accent : BRAND.red, fontWeight: 800}}>{ahead ? c.aheadText : c.behindText}</span>}
       </div>
 
+      {era && (
+        <div style={{position: 'absolute', top: CH.y + 6, left: CH.x + 18, opacity: chartIn * (1 - end) * interpolate(eraT, [0, 8], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}),
+          transform: `translateX(${interpolate(eraT, [0, 10], [-30, 0], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.out(Easing.cubic)})}px)`}}>
+          {c.eraKicker && <div style={{fontSize: 22, fontWeight: 700, letterSpacing: '0.16em', opacity: 0.5}}>{c.eraKicker}</div>}
+          <div style={{fontSize: 46, fontWeight: 900, lineHeight: 1.05, marginTop: 4}}>{era.label}</div>
+          {era.sub && <div style={{fontSize: 26, fontWeight: 600, opacity: 0.55, marginTop: 4}}>{era.sub}</div>}
+        </div>
+      )}
+
       {ev && end < 1 && (
-        <div style={{position: 'absolute', top: CH.y + 10, left: 0, width: W, display: 'flex', justifyContent: 'center', opacity: 1 - end}}>
+        <div style={{position: 'absolute', top: PAD ? CH.y - 120 : CH.y + 10, left: 0, width: W, display: 'flex', justifyContent: 'center', opacity: 1 - end}}>
           <div style={{
             background: ev.red ? BRAND.red : accent, color: BRAND.base, fontWeight: 900, fontSize: 36, padding: '10px 22px', borderRadius: 10,
             transform: `rotate(-3deg) scale(${interpolate(f - evStart, [0, 5], [1.25, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'})})`,
