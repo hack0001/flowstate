@@ -25,6 +25,11 @@ export type RaceContent = {
   source: string;
   tickers?: RaceTicker[];             // always-rolling counters beside the year (e.g. gold price), so something moves every frame
   autoPace?: boolean;
+  prelude?: {                         // optional opening before country data exists: a big rolling % and a line, year by year
+    seconds: number; title: string; caption: string; note: string;
+    values: Record<string, number>;    // label (year) → value, e.g. share of debt owned abroad (%)
+    suffix?: string; decimals?: number;
+  };
   theme?: 'dark' | 'light';           // light = off-white background, dark text, saturated bars (colorsLight used if given)
   colorsLight?: Record<string, string>;                 // quiet steps (little change in the top N) go by faster, busy ones slower
 };
@@ -39,7 +44,9 @@ const BAR_MAX = 470;
 
 function timeline(c: RaceContent) {
   const total = raceLen(c);
-  const start = 36, hold = Math.max(90, Math.round(total * 0.07)), endF = total - hold - 6;
+  const preYears = c.prelude ? Object.keys(c.prelude.values).sort() : [];
+  const preStart = 36, preF = preYears.length ? preStart + Math.round(c.prelude!.seconds * FPS) : preStart;
+  const start = preF, hold = Math.max(90, Math.round(total * 0.07)), endF = total - hold - 6;
   const change = (i: number) => {
     const a = c.steps[i - 1].values, b = c.steps[i].values;
     const top = Object.entries(b).sort((x, y) => y[1] - x[1]).slice(0, c.topN).map(([k]) => k);
@@ -58,7 +65,8 @@ function timeline(c: RaceContent) {
     for (let i = 1; i < at.length; i++) if (f <= at[i]) return i - 1 + (f - at[i - 1]) / (at[i] - at[i - 1]);
     return at.length - 1;
   };
-  return {total, at, endF, cardF: endF + 6, pos};
+  const prePos = (f: number) => preYears.length ? Math.min(preYears.length - 1, Math.max(0, (f - preStart) / Math.max(1, preF - preStart - 10) * (preYears.length - 1))) : 0;
+  return {total, at, endF, cardF: endF + 6, pos, preYears, preStart, preF, prePos};
 }
 
 const fmt = (v: number, unit: string, prefix = '') => `${prefix}${Math.round(v).toLocaleString('en-US')}${unit}`;
@@ -81,18 +89,36 @@ export const RankingRace: React.FC<{content: RaceContent}> = ({content: c}) => {
   const colorOf = (key: string) => (light ? c.colorsLight?.[key] : undefined) ?? c.colors?.[key] ?? PALETTE[keys.indexOf(key) % PALETTE.length];
 
   // value at this moment (rolls between steps); missing = 0 (absent)
-  const val = (key: string) => (s0.values[key] ?? 0) + ((s1.values[key] ?? 0) - (s0.values[key] ?? 0)) * k;
-  const rankIn = (s: RaceStep) => Object.entries(s.values).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([key]) => key);
-  const r0 = rankIn(s0), r1 = rankIn(s1);
-  const slot = (key: string, r: string[]) => { const i = r.indexOf(key); return i < 0 ? c.topN + 0.6 : Math.min(i, c.topN + 0.6); };
+  // Values at any frame: roll between steps when a country is listed in both; if it's only listed in one
+  // (outside the published list in the other year), show that real figure as it slides in or out. Never interpolate from 0.
+  const valuesAt = (fr: number) => {
+    const q = T.pos(fr), j0 = Math.floor(q), j1 = Math.min(c.steps.length - 1, j0 + 1), kk = q - j0;
+    const a = c.steps[j0].values, b = c.steps[j1].values, out: Record<string, number> = {};
+    for (const key of keys) {
+      const va = a[key], vb = b[key];
+      if (va != null && vb != null) out[key] = va + (vb - va) * kk;
+      else if (vb != null && kk >= 0.5) out[key] = vb;
+      else if (va != null && kk < 0.5) out[key] = va;
+    }
+    return out;
+  };
+  const rankAt = (fr: number) => Object.entries(valuesAt(fr)).filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1]).map(([key]) => key);
+  // Position = rank by live value, smoothed over the last 8 frames so swaps glide instead of jumping.
+  const SMOOTH = 8, hidden = c.topN + 0.6;
+  const ranks = Array.from({length: SMOOTH}, (_, j) => rankAt(f - j));
+  const cur = valuesAt(f);
   const rows = keys
-    .map(key => ({key, v: val(key), y: slot(key, r0) + (slot(key, r1) - slot(key, r0)) * ease}))
+    .map(key => ({key, v: cur[key] ?? 0, y: ranks.reduce((t, r) => { const i = r.indexOf(key); return t + (i < 0 ? hidden : Math.min(i, hidden)); }, 0) / SMOOTH}))
     .filter(r => r.v > 0 && r.y < c.topN + 0.5)
     .sort((a, b) => a.y - b.y);
   const vmax = Math.max(...rows.map(r => r.v), 1);
-  const yearLabel = k < 0.5 ? s0.label : s1.label;
+  const inPre = T.preYears.length > 0 && f < T.preF;
+  const pp = T.prePos(f), pi0 = Math.floor(pp), pi1 = Math.min(T.preYears.length - 1, pi0 + 1), pk = pp - pi0;
+  const L0 = inPre ? T.preYears[pi0] : s0.label, L1 = inPre ? T.preYears[pi1] : s1.label, LK = inPre ? pk : k;
+  const yearLabel = LK < 0.5 ? L0 : L1;
+  const barsIn = T.preYears.length ? interpolate(f, [T.preF - 4, T.preF + 12], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}) : 1;
 
-  const ev = [...c.events].reverse().find(e => { const i = c.steps.findIndex(s => s.label === e.at); return i >= 0 && p >= i && p < i + e.steps; });
+  const ev = inPre ? undefined : [...c.events].reverse().find(e => { const i = c.steps.findIndex(s => s.label === e.at); return i >= 0 && p >= i && p < i + e.steps; });
   const evStart = ev ? T.at[Math.max(0, c.steps.findIndex(s => s.label === ev.at))] : 0;
   const end = interpolate(f, [T.cardF, T.cardF + 14], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.bezier(0.16, 1, 0.3, 1)});
   const intro = (at: number) => ({
@@ -118,11 +144,12 @@ export const RankingRace: React.FC<{content: RaceContent}> = ({content: c}) => {
           <div style={{fontSize: 120, fontWeight: 900, fontVariantNumeric: 'tabular-nums'}}>{yearLabel}</div>
           <div style={{textAlign: 'right'}}>
             {c.tickers.map((t, i) => {
-              const a = t.values[s0.label] ?? 0, b = t.values[s1.label] ?? a;
+              const a = t.values[L0], b = t.values[L1] ?? a;
+              if (a == null) return null;
               return (
                 <div key={i} style={{marginTop: i ? 10 : 0}}>
                   <div style={{fontSize: 22, fontWeight: 700, letterSpacing: '0.14em', opacity: 0.55}}>{t.label}</div>
-                  <div style={{fontSize: i ? 44 : 52, fontWeight: 900, fontVariantNumeric: 'tabular-nums', color: i ? TH.text : accent, lineHeight: 1.05}}>{t.prefix ?? ''}{Math.round(a + (b - a) * k).toLocaleString('en-US')}{t.suffix ?? ''}</div>
+                  <div style={{fontSize: i ? 44 : 52, fontWeight: 900, fontVariantNumeric: 'tabular-nums', color: i ? TH.text : accent, lineHeight: 1.05}}>{t.prefix ?? ''}{Math.round(a + (b - a) * LK).toLocaleString('en-US')}{t.suffix ?? ''}</div>
                 </div>
               );
             })}
@@ -133,7 +160,31 @@ export const RankingRace: React.FC<{content: RaceContent}> = ({content: c}) => {
       )}
 
       {/* Bars */}
-      <div style={{opacity: interpolate(f, [16, 28], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}) * (1 - end * 0.92)}}>
+      {c.prelude && T.preYears.length > 0 && barsIn < 1 && (() => {
+        const P = c.prelude!, vals = T.preYears.map(y => P.values[y]);
+        const v = vals[pi0] + (vals[pi1] - vals[pi0]) * pk;
+        const vmax = Math.max(...vals) * 1.1;
+        const box = {x: 110, y: 1010, w: 860, h: 400};
+        const pts = vals.slice(0, pi0 + 1).map((x, i) => [i, x]).concat([[pp, v]]);
+        const X = (i: number) => box.x + (i / Math.max(1, T.preYears.length - 1)) * box.w, Y = (x: number) => box.y + box.h - (x / vmax) * box.h;
+        const d = pts.map(([i, x], j) => `${j ? 'L' : 'M'}${X(i).toFixed(1)},${Y(x).toFixed(1)}`).join(' ');
+        const op = interpolate(f, [T.preStart + 10, T.preStart + 22], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}) * (1 - barsIn);
+        return (
+          <div style={{position: 'absolute', inset: 0, opacity: op}}>
+            <div style={{position: 'absolute', top: 690, width: W, textAlign: 'center', fontSize: 40, fontWeight: 800, letterSpacing: '0.06em'}}>{P.title}</div>
+            <div style={{position: 'absolute', top: 745, width: W, textAlign: 'center', fontSize: 190, fontWeight: 900, color: accent, fontVariantNumeric: 'tabular-nums', lineHeight: 1}}>{v.toFixed(P.decimals ?? 1)}{P.suffix ?? '%'}</div>
+            <div style={{position: 'absolute', top: 940, width: W, textAlign: 'center', fontSize: 34, fontWeight: 600, opacity: 0.6}}>{P.caption}</div>
+            <svg width={W} height={1920} style={{position: 'absolute', inset: 0}}>
+              <line x1={box.x} x2={box.x + box.w} y1={box.y + box.h} y2={box.y + box.h} stroke={TH.text} strokeOpacity={0.2} strokeWidth={2} />
+              <path d={`${d} L${X(pp).toFixed(1)},${box.y + box.h} L${box.x},${box.y + box.h} Z`} fill={accent} fillOpacity={0.14} />
+              <path d={d} fill="none" stroke={accent} strokeWidth={7} strokeLinejoin="round" strokeLinecap="round" />
+              <circle cx={X(pp)} cy={Y(v)} r={12} fill={TH.bg} stroke={accent} strokeWidth={5} />
+            </svg>
+            <div style={{position: 'absolute', top: box.y + box.h + 24, width: W, textAlign: 'center', fontSize: 28, fontWeight: 700, opacity: 0.5}}>{P.note}</div>
+          </div>
+        );
+      })()}
+      <div style={{opacity: interpolate(f, [16, 28], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}) * barsIn * (1 - end * 0.92)}}>
         {rows.map(r => {
           const y = ROW.top + r.y * (ROW.h + ROW.gap);
           const w = Math.max(6, (r.v / vmax) * BAR_MAX);
