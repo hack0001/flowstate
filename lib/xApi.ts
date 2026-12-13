@@ -1,0 +1,63 @@
+import { createSupabaseServiceClient } from '@/lib/supabaseServer'
+
+// Server-only X (Twitter) API v2 client. One X developer app (OAuth 2.0, X_CLIENT_ID + X_CLIENT_SECRET); each of the
+// three accounts is connected through "Connect" in FlowState, which stores that account's tokens in x_tokens
+// (service-role only). Every call refreshes the access token when it is about to expire.
+const API = 'https://api.x.com/2'
+export const X_SCOPES = 'tweet.read tweet.write users.read offline.access'
+export const xConfigured = () => !!(process.env.X_CLIENT_ID?.trim() && process.env.X_CLIENT_SECRET?.trim())
+const basic = () => 'Basic ' + Buffer.from(`${process.env.X_CLIENT_ID!.trim()}:${process.env.X_CLIENT_SECRET!.trim()}`).toString('base64')
+
+export async function tokenRequest(params: Record<string, string>) {
+  const res = await fetch(API + '/oauth2/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: basic() },
+    body: new URLSearchParams({ client_id: process.env.X_CLIENT_ID!.trim(), ...params }).toString(),
+  })
+  const j = await res.json().catch(() => ({})) as { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string; error?: string; error_description?: string }
+  if (!res.ok || !j.access_token) throw new Error('X token error ' + res.status + ': ' + (j.error_description ?? j.error ?? 'unknown'))
+  return j
+}
+
+export async function saveTokens(accountKey: string, j: { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string }) {
+  const db = createSupabaseServiceClient()
+  const { error } = await db.from('x_tokens').upsert({
+    account_key: accountKey, access_token: j.access_token, refresh_token: j.refresh_token ?? null,
+    expires_at: new Date(Date.now() + (j.expires_in ?? 7200) * 1000).toISOString(), scope: j.scope ?? X_SCOPES, updated_at: new Date().toISOString(),
+  }, { onConflict: 'account_key' })
+  if (error) throw new Error('Could not save X tokens: ' + error.message)
+}
+
+export async function hasToken(accountKey: string): Promise<boolean> {
+  const { data } = await createSupabaseServiceClient().from('x_tokens').select('account_key').eq('account_key', accountKey).maybeSingle()
+  return !!data
+}
+
+async function accessToken(accountKey: string): Promise<string> {
+  const db = createSupabaseServiceClient()
+  const { data } = await db.from('x_tokens').select('*').eq('account_key', accountKey).maybeSingle()
+  if (!data) throw new Error('Account not connected to X yet')
+  if (data.expires_at && new Date(data.expires_at).getTime() > Date.now() + 90_000) return data.access_token as string
+  if (!data.refresh_token) throw new Error('X token expired: reconnect the account')
+  const j = await tokenRequest({ grant_type: 'refresh_token', refresh_token: data.refresh_token as string })
+  await saveTokens(accountKey, j)
+  return j.access_token as string
+}
+
+async function call<T>(accountKey: string, path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(API + path, { ...init, headers: { ...(init.headers ?? {}), Authorization: 'Bearer ' + await accessToken(accountKey), 'Content-Type': 'application/json' }, cache: 'no-store' })
+  const text = await res.text()
+  if (!res.ok) throw new Error('X API ' + res.status + ': ' + text.slice(0, 220))
+  return (text ? JSON.parse(text) : {}) as T
+}
+
+export type XMetrics = { like_count: number; retweet_count: number; reply_count: number; quote_count: number; impression_count?: number }
+export type XUser = { id: string; username: string; name?: string; public_metrics?: { followers_count: number; following_count: number; tweet_count: number } }
+export type XTweet = { id: string; text: string; created_at?: string; public_metrics?: XMetrics }
+
+export const getMe = (k: string) => call<{ data: XUser }>(k, '/users/me?user.fields=public_metrics')
+export const getUserByHandle = (k: string, handle: string) => call<{ data?: XUser }>(k, '/users/by/username/' + encodeURIComponent(handle.replace(/^@/, '')) + '?user.fields=public_metrics')
+export const getUserTweets = (k: string, userId: string, max = 5) =>
+  call<{ data?: XTweet[] }>(k, `/users/${userId}/tweets?max_results=${Math.max(5, Math.min(100, max))}&exclude=replies,retweets&tweet.fields=public_metrics,created_at`)
+export const getTweets = (k: string, ids: string[]) => call<{ data?: XTweet[] }>(k, '/tweets?ids=' + ids.slice(0, 100).join(',') + '&tweet.fields=public_metrics')
+export const postTweet = (k: string, text: string) => call<{ data: { id: string; text: string } }>(k, '/tweets', { method: 'POST', body: JSON.stringify({ text }) })

@@ -18,12 +18,12 @@ import { allowedEmails, isAllowedEmail } from '@/lib/authConfig'
 // ============================================================
 
 const PUBLIC_PATHS = ['/login', '/auth/callback']
-const SELF_AUTHENTICATED_PATHS = ['/api/gsc/cron', '/api/cron/morning-summary', '/api/cron/evening-summary', '/api/cron/afternoon-summary']
+const SELF_AUTHENTICATED_PATHS = ['/api/gsc/cron', '/api/cron/morning-summary', '/api/cron/evening-summary', '/api/cron/afternoon-summary', '/api/cron/x-daily']
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
 
-  if (SELF_AUTHENTICATED_PATHS.includes(pathname)) return NextResponse.next()
+  if (SELF_AUTHENTICATED_PATHS.includes(pathname) || pathname.startsWith('/api/cron/x-post/')) return NextResponse.next()
 
   let response = NextResponse.next({ request })
 
