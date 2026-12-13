@@ -1,5 +1,5 @@
 import { createSupabaseServiceClient } from '@/lib/supabaseServer'
-import { getMe, getUserByHandle, getUserTweets, getTweets, postTweet, hasToken, xConfigured } from '@/lib/xApi'
+import { getMe, getUserByHandle, getUserTweets, getTweets, getTweetWithAuthor, searchRecent, postTweet, hasToken, xConfigured } from '@/lib/xApi'
 import { ACCOUNT_KEYS, RULES, claudeText, parseJson, engagement, loadAccount, nextFreeSlot } from '@/lib/xGrowth'
 
 // Server-only jobs behind the X Growth page and its crons. Each returns a small summary object.
@@ -130,7 +130,7 @@ ${sec('Tweets the owner APPROVED (match this quality and feel)', (approved ?? []
 ${sec('Tweets the owner REJECTED (avoid this)', (rejected ?? []).map(x => '- ' + x.text + (x.reject_reason ? '   [reason: ' + x.reject_reason + ']' : '')).join('\n'))}
 ${sec('How the owner EDITED AI drafts (learn the preferred wording)', (edited ?? []).filter(x => x.original_text !== x.text).map(x => 'AI wrote: ' + x.original_text + '\nOwner changed to: ' + x.text).join('\n\n'))}
 ${sec('This account\'s best performing posts', (top ?? []).map(x => `- ${x.text}   (${x.likes} likes, ${x.reposts} reposts, ${x.impressions} views)`).join('\n'))}
-${sec('Popular tweets from other accounts, for INSPIRATION ONLY (hook structure and angle, never wording)', inspo.map(x => `- [id ${x.tweet_id}] @${x.author}: ${x.text}   (${x.likes} likes, ${x.reposts} reposts)`).join('\n'))}
+${inspiredId ? '\n## THE OWNER PICKED THIS TWEET TO ADAPT\nIt worked well elsewhere. Keep the underlying insight and hook structure, but translate it into THIS account\'s niche, pillars and voice. Entirely new wording and examples, nothing that could pass as a copy. Give each of the ' + n + ' tweets a different angle.\n' : ''}${sec('Popular tweets from other accounts, for INSPIRATION ONLY (hook structure and angle, never wording)', inspo.map(x => `- [id ${x.tweet_id}] @${x.author}: ${x.text}   (${x.likes} likes, ${x.reposts} reposts)`).join('\n'))}
 ${sec('Already written recently (do NOT repeat these ideas)', (recent ?? []).slice(0, 25).map(x => '- ' + x.text).join('\n'))}
 
 Return ONLY a JSON array of exactly ${n} objects, no markdown:
@@ -221,4 +221,75 @@ export async function approveDraft(id: string, text?: string) {
     status: 'scheduled', scheduled_for: slot, error: null, reject_reason: null,
   }).eq('id', id)
   return { scheduledFor: slot }
+}
+
+// ---------- adapt a specific tweet (link or pasted text) ----------
+export async function adaptTweet(accountKey: string, input: { url?: string; text?: string }, count = 3) {
+  const d = db()
+  let id: string, row: Record<string, unknown>
+  const url = (input.url ?? '').trim()
+  if (url) {
+    const m = url.match(/status(?:es)?\/(\d+)/) ?? url.match(/^(\d{8,25})$/)
+    if (!m) throw new Error('Paste a tweet link like https://x.com/name/status/123...')
+    if (!(await hasToken(accountKey))) throw new Error('Connect this account first (Setup tab)')
+    const r = await getTweetWithAuthor(accountKey, m[1])
+    const t = r.data
+    if (!t) throw new Error('Could not read that tweet (deleted or private?)')
+    const u = r.includes?.users?.find(x => x.id === t.author_id)
+    const pm = t.public_metrics
+    const likes = pm?.like_count ?? 0, reposts = pm?.retweet_count ?? 0, replies = pm?.reply_count ?? 0, quotes = pm?.quote_count ?? 0
+    const followers = u?.public_metrics?.followers_count ?? null
+    id = t.id
+    const { data: ex } = await d.from('x_scouted').select('account_key').eq('tweet_id', id).maybeSingle()
+    if (ex && ex.account_key !== accountKey) id = id + '_' + accountKey
+    row = { tweet_id: id, account_key: accountKey, author: u?.username ?? 'unknown', text: t.text, posted_at: t.created_at ?? null, likes, reposts, replies, quotes, author_followers: followers, score: Math.round(((likes + 2 * reposts + 2 * replies + 2 * quotes) / Math.max(followers ?? 0, 500)) * 1000 * 100) / 100, scanned_at: new Date().toISOString() }
+  } else if ((input.text ?? '').trim()) {
+    id = 'manual_' + Date.now()
+    row = { tweet_id: id, account_key: accountKey, author: 'pasted', text: input.text!.trim().slice(0, 1000), likes: 0, reposts: 0, replies: 0, quotes: 0, score: 0, scanned_at: new Date().toISOString() }
+  } else throw new Error('Paste a tweet link or the tweet text')
+  const { error } = await d.from('x_scouted').upsert(row, { onConflict: 'tweet_id' })
+  if (error) throw new Error(error.message)
+  return { ...(await generateDrafts(accountKey, count, id)), source: row.text as string, author: row.author as string }
+}
+
+// ---------- discover popular tweets by searching X (no watchlist needed) ----------
+// Claude turns the account's topics (or the owner's keywords) into 2 X search queries; we search the last 7 days,
+// keep tweets that clearly beat the author's usual engagement, and store them as inspiration. ~50 post reads (~$0.25).
+export async function discoverTweets(accountKey: string, topic?: string | null) {
+  const acct = await loadAccount(accountKey)
+  const focus = (topic ?? '').trim()
+  const raw = await claudeText(
+    'You write search queries for the X (Twitter) API v2 recent-search endpoint. Return ONLY a JSON array of 2 strings.',
+    `Find tweets that are popular and relevant to this account's niche so the owner can learn from what works.
+Account: ${acct.name}
+Topics: ${focus || acct.pillars}
+Rules: each query uses plain keywords or short phrases (use OR between alternatives, wrap phrases in quotes, at most 4 alternatives), must end with " -is:retweet -is:reply lang:en", must be under 200 characters, no operators other than those and no min_faves. Make the 2 queries cover different angles of the niche.
+Example: ["(\\"options trading\\" OR \\"trading psychology\\" OR overtrading) -is:retweet -is:reply lang:en", "..."]`, 600)
+  const queries = parseJson<string[]>(raw).filter(q => typeof q === 'string' && q.length < 300).slice(0, 2)
+  if (!queries.length) throw new Error('Could not build a search. Try again.')
+  const rows = new Map<string, Record<string, unknown>>()
+  const errors: string[] = []
+  for (const q of queries) {
+    try {
+      const r = await searchRecent(accountKey, q, 25)
+      for (const t of r.data ?? []) {
+        const u = r.includes?.users?.find(x => x.id === t.author_id)
+        const pm = t.public_metrics
+        const likes = pm?.like_count ?? 0, reposts = pm?.retweet_count ?? 0, replies = pm?.reply_count ?? 0, quotes = pm?.quote_count ?? 0
+        if (likes < 10) continue
+        const followers = u?.public_metrics?.followers_count ?? null
+        rows.set(t.id, { tweet_id: t.id, account_key: accountKey, author: u?.username ?? 'unknown', text: t.text, posted_at: t.created_at ?? null, likes, reposts, replies, quotes, author_followers: followers, score: Math.round(((likes + 2 * reposts + 2 * replies + 2 * quotes) / Math.max(followers ?? 0, 500)) * 1000 * 100) / 100, scanned_at: new Date().toISOString() })
+      }
+    } catch (e) { errors.push(msg(e)) }
+  }
+  const list = [...rows.values()].sort((a, b) => (b.score as number) - (a.score as number)).slice(0, 25)
+  if (list.length) {
+    const ids = list.map(r => r.tweet_id as string)
+    const { data: ex } = await db().from('x_scouted').select('tweet_id,account_key').in('tweet_id', ids)
+    const taken = new Set((ex ?? []).filter(x => x.account_key !== accountKey).map(x => x.tweet_id))
+    const ok = list.filter(r => !taken.has(r.tweet_id as string))
+    if (ok.length) { const { error } = await db().from('x_scouted').upsert(ok, { onConflict: 'tweet_id' }); if (error) throw new Error(error.message) }
+  }
+  if (!list.length && errors.length) throw new Error(errors[0])
+  return { found: list.length, queries, errors }
 }

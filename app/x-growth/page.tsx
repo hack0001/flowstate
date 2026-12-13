@@ -7,12 +7,13 @@ import { supabase } from '@/lib/supabase'
 import { Spinner } from '@/components/Spinner'
 import { type XAcct, type XDraft, type XWatch, type XScouted, type XPost, type XFollow, xRun } from '@/lib/xTypes'
 import { QueueTab } from '@/components/xgrowth/QueueTab'
+import { ScheduleTab } from '@/components/xgrowth/ScheduleTab'
 import { ScoutTab } from '@/components/xgrowth/ScoutTab'
 import { AnalyticsTab } from '@/components/xgrowth/AnalyticsTab'
 import { SetupTab, type XStatus } from '@/components/xgrowth/SetupTab'
 
 type Taste = { account_key: string; profile: string; based_on: number; updated_at: string }
-const TABS = [['queue', 'Queue'], ['scout', 'Scout'], ['analytics', 'Analytics'], ['setup', 'Setup']] as const
+const TABS = [['queue', 'Queue'], ['schedule', 'Schedule'], ['scout', 'Scout'], ['analytics', 'Analytics'], ['setup', 'Setup']] as const
 type Tab = typeof TABS[number][0]
 
 function XGrowth() {
@@ -86,9 +87,10 @@ function XGrowth() {
               })}
             </div>
             <div style={{ display: 'flex', gap: '1.2rem', borderBottom: '1px solid ' + C.border, marginBottom: '1rem' }}>
-              {TABS.map(([k, label]) => <button key={k} onClick={() => setTab(k)} style={{ background: 'none', border: 'none', borderBottom: '2px solid ' + (tab === k ? C.cyan : 'transparent'), color: tab === k ? C.cyan : C.sec, padding: '0.5rem 0', fontFamily: 'inherit', fontWeight: 700, fontSize: '0.86rem', cursor: 'pointer' }}>{label}</button>)}
+              {TABS.map(([k, label]) => <button key={k} onClick={() => setTab(k)} style={{ background: 'none', border: 'none', borderBottom: '2px solid ' + (tab === k ? C.cyan : 'transparent'), color: tab === k ? C.cyan : C.sec, padding: '0.5rem 0', fontFamily: 'inherit', fontWeight: 700, fontSize: '0.86rem', cursor: 'pointer' }}>{label}{k === 'schedule' && drafts.some(d => d.status === 'scheduled') ? ` (${drafts.filter(d => d.status === 'scheduled').length})` : ''}</button>)}
             </div>
             {tab === 'queue' && <QueueTab acct={acct} drafts={drafts.filter(d => d.account_key === key)} scouted={scouted} reload={reload} />}
+            {tab === 'schedule' && <ScheduleTab accts={accts} drafts={drafts} reload={reload} />}
             {tab === 'scout' && <ScoutTab acct={acct} watch={watch} scouted={scouted} reload={reload} />}
             {tab === 'analytics' && <AnalyticsTab acct={acct} posts={posts} follows={follows} reload={reload} />}
             {tab === 'setup' && <SetupTab key={acct.key} acct={acct} taste={tastes.find(t => t.account_key === key) ?? null} status={status} reload={reload} />}

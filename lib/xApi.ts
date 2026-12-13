@@ -83,3 +83,12 @@ export async function diagnose(k: string) {
   try { me = (await getMe(k)).data.username } catch (e) { meError = e instanceof Error ? e.message : String(e) }
   return { connected: true as const, scope: String(data.scope ?? ''), expires_at: data.expires_at as string, saved_at: data.updated_at as string, me, meError }
 }
+
+export const getTweetWithAuthor = (k: string, id: string) =>
+  call<{ data?: XTweet & { author_id?: string }; includes?: { users?: XUser[] } }>(k, '/tweets/' + encodeURIComponent(id) + '?tweet.fields=public_metrics,created_at,author_id&expansions=author_id&user.fields=username,public_metrics')
+
+// Recent search (last 7 days), most relevant first. Each tweet returned is billed as a post read.
+export const searchRecent = (k: string, query: string, max = 25) =>
+  call<{ data?: (XTweet & { author_id?: string })[]; includes?: { users?: XUser[] } }>(k,
+    '/tweets/search/recent?query=' + encodeURIComponent(query) + '&max_results=' + Math.max(10, Math.min(100, max)) +
+    '&sort_order=relevancy&tweet.fields=public_metrics,created_at,author_id&expansions=author_id&user.fields=username,public_metrics')
