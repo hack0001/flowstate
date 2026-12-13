@@ -27,6 +27,15 @@ export function SetupTab({ acct, taste, status, reload }: { acct: XAcct; taste: 
     if (t.some(x => !/^([01]?\d|2[0-3]):[0-5]\d$/.test(x))) { setMsg('Times must look like 08:00, 12:30'); return }
     await save({ voice, pillars, post_times: t.map(x => x.padStart(5, '0')) })
   }
+  const [diag, setDiag] = useState<string | null>(null)
+  async function check() {
+    setDiag('Checking…')
+    const r = await xRun<{ connected: boolean; scope?: string; expires_at?: string; saved_at?: string; me?: string | null; meError?: string | null }>({ action: 'diagnose', account: acct.key })
+    if (r.error) { setDiag(r.error); return }
+    if (!r.connected) { setDiag('Not connected. Press Connect.'); return }
+    const write = (r.scope ?? '').includes('tweet.write')
+    setDiag(`Saved ${r.saved_at ? new Date(r.saved_at).toLocaleString('en-GB') : '?'} · permissions: ${r.scope || 'none recorded'} · ${write ? 'can post' : 'CANNOT post (no tweet.write): Reconnect'} · X says this token is ${r.me ? '@' + r.me : 'rejected: ' + r.meError}`)
+  }
   async function learn() { setBusy(true); setMsg(null); const r = await xRun({ action: 'learn', account: acct.key }); setBusy(false); if (r.error) setMsg(r.error); else { setMsg('Learning updated.'); reload() } }
 
   return (
@@ -36,6 +45,7 @@ export function SetupTab({ acct, taste, status, reload }: { acct: XAcct; taste: 
         <p style={{ fontSize: '0.78rem', color: C.sec, margin: '0 0 0.6rem', lineHeight: 1.5 }}>Log in to the right X account in this browser first, then press Connect and approve. Do this once per account.</p>
         <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
           <a href={`/api/x-growth/connect?account=${acct.key}`} style={{ ...btn(true), textDecoration: 'none', opacity: status?.xConfigured === false ? 0.5 : 1, pointerEvents: status?.xConfigured === false ? 'none' : 'auto' }}>{acct.connected_at ? 'Reconnect' : 'Connect'} {acct.name}</a>
+          <button onClick={check} style={btn()}>Check connection</button>
           <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', color: acct.posting_enabled ? C.green : C.sec, cursor: 'pointer' }}>
             <input type="checkbox" checked={acct.posting_enabled} onChange={e => save({ posting_enabled: e.target.checked })} />
             Auto-posting {acct.posting_enabled ? 'ON' : 'OFF'} (approved tweets post at their slot)
@@ -43,6 +53,7 @@ export function SetupTab({ acct, taste, status, reload }: { acct: XAcct; taste: 
         </div>
       </div>
 
+      {diag && <div style={{ marginTop: '0.5rem', fontSize: '0.76rem', color: /CANNOT|rejected|Not connected/.test(diag) ? C.red : C.sec, overflowWrap: 'anywhere' }}>{diag}</div>}
       {h('VOICE')}
       <textarea value={voice} onChange={e => setVoice(e.target.value)} rows={4} style={area} />
       {h('CONTENT PILLARS (TOPICS TO POST ABOUT)')}

@@ -47,7 +47,17 @@ async function accessToken(accountKey: string): Promise<string> {
 async function call<T>(accountKey: string, path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(API + path, { ...init, headers: { ...(init.headers ?? {}), Authorization: 'Bearer ' + await accessToken(accountKey), 'Content-Type': 'application/json' }, cache: 'no-store' })
   const text = await res.text()
-  if (!res.ok) throw new Error('X API ' + res.status + ': ' + text.slice(0, 220))
+  if (!res.ok) {
+    let hint = ''
+    if (res.status === 401 || res.status === 403) {
+      const { data } = await createSupabaseServiceClient().from('x_tokens').select('scope').eq('account_key', accountKey).maybeSingle()
+      const scope = String(data?.scope ?? '')
+      hint = scope.includes('tweet.write')
+        ? ' | Token has write scope. Check the X app is set to "Read and write" and the Client ID/Secret in Vercel belong to this app, then Reconnect.'
+        : ' | This account\'s token has no tweet.write permission (granted: ' + (scope || 'unknown') + '). In the X developer console set the app permissions to "Read and write", then press Reconnect in Setup.'
+    }
+    throw new Error('X API ' + res.status + ': ' + text.slice(0, 220) + hint)
+  }
   return (text ? JSON.parse(text) : {}) as T
 }
 
@@ -61,3 +71,15 @@ export const getUserTweets = (k: string, userId: string, max = 5) =>
   call<{ data?: XTweet[] }>(k, `/users/${userId}/tweets?max_results=${Math.max(5, Math.min(100, max))}&exclude=replies,retweets&tweet.fields=public_metrics,created_at`)
 export const getTweets = (k: string, ids: string[]) => call<{ data?: XTweet[] }>(k, '/tweets?ids=' + ids.slice(0, 100).join(',') + '&tweet.fields=public_metrics')
 export const postTweet = (k: string, text: string) => call<{ data: { id: string; text: string } }>(k, '/tweets', { method: 'POST', body: JSON.stringify({ text }) })
+
+export type XCredits = { total_balance: number; prepaid_balance: number; free_balance: number }
+export const getCredits = (k: string) => call<{ data: XCredits }>(k, '/usage/credits')
+
+// Connection check: what the saved token is allowed to do, and whether X accepts it for reading.
+export async function diagnose(k: string) {
+  const { data } = await createSupabaseServiceClient().from('x_tokens').select('scope,expires_at,updated_at').eq('account_key', k).maybeSingle()
+  if (!data) return { connected: false as const }
+  let me: string | null = null, meError: string | null = null
+  try { me = (await getMe(k)).data.username } catch (e) { meError = e instanceof Error ? e.message : String(e) }
+  return { connected: true as const, scope: String(data.scope ?? ''), expires_at: data.expires_at as string, saved_at: data.updated_at as string, me, meError }
+}

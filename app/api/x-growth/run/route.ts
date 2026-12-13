@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser, createSupabaseServiceClient } from '@/lib/supabaseServer'
 import { ACCOUNT_KEYS } from '@/lib/xGrowth'
-import { xConfigured } from '@/lib/xApi'
+import { xConfigured, getCredits, diagnose } from '@/lib/xApi'
 import { approveDraft, generateDrafts, learnTaste, postDraft, postDue, refreshFollowers, refreshMetrics, runScout } from '@/lib/xJobs'
 
 // One endpoint for every button on the X Growth page.
@@ -17,6 +17,12 @@ export async function POST(req: NextRequest) {
   try {
     switch (b.action) {
       case 'status': return NextResponse.json({ ok: true, xConfigured: xConfigured(), claude: !!process.env.ANTHROPIC_API_KEY, cron: !!process.env.CRON_SECRET })
+      case 'credits': {
+        if (!acct) throw new Error('Pick an account')
+        try { return NextResponse.json({ ok: true, ...(await getCredits(acct)).data }) }
+        catch (e) { return NextResponse.json({ error: e instanceof Error ? e.message : 'Could not read credits' }, { status: 502 }) }
+      }
+      case 'diagnose': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await diagnose(acct)) })
       case 'generate': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await generateDrafts(acct, b.count ?? 8, b.inspired ?? null)) })
       case 'scout': return NextResponse.json({ ok: true, ...(await runScout({ account: acct, handles: 20, perHandle: 5, force: true })) })
       case 'learn': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await learnTaste(acct, true)) })

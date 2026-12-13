@@ -30,6 +30,7 @@ function XGrowth() {
   const [status, setStatus] = useState<XStatus>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState<string | null>(null)
+  const [credits, setCredits] = useState<string>('')
 
   const reload = useCallback(async () => {
     const [a, d, w, s, p, f, t] = await Promise.all([
@@ -53,6 +54,13 @@ function XGrowth() {
   useEffect(() => { reload(); xRun<NonNullable<XStatus>>({ action: 'status' }).then(r => { if (!r.error) setStatus(r) }) }, [reload])
 
   const acct = accts.find(a => a.key === key)
+  const loadCredits = useCallback(async () => {
+    if (!key) return
+    setCredits('…')
+    const r = await xRun<{ total_balance: number; prepaid_balance: number }>({ action: 'credits', account: key })
+    setCredits(r.error ? '' : 'X credit: $' + Number(r.total_balance).toFixed(2) + (r.prepaid_balance < 0 ? ' (overdrawn)' : ''))
+  }, [key])
+  useEffect(() => { if (acct?.connected_at) loadCredits(); else setCredits('') }, [key, acct?.connected_at, loadCredits])
   const connected = sp.get('connected'), error = sp.get('error')
   const pending = (k: string) => drafts.filter(d => d.account_key === k && d.status === 'pending').length
 
@@ -60,7 +68,10 @@ function XGrowth() {
     <div style={{ minHeight: '100vh', background: C.bg, color: C.text, fontFamily: 'system-ui,sans-serif', padding: '1rem' }}>
       <div style={{ maxWidth: 1000, margin: '0 auto' }}>
         <button onClick={() => router.push('/')} style={{ background: 'none', border: 'none', color: C.sec, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.2rem', fontFamily: 'inherit', fontSize: '0.8rem', padding: 0 }}><ChevronLeft size={14} /> Home</button>
-        <h1 style={{ fontSize: '1.4rem', margin: '0.4rem 0 0.8rem' }}>X Growth</h1>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: '1rem', flexWrap: 'wrap', margin: '0.4rem 0 0.8rem' }}>
+          <h1 style={{ fontSize: '1.4rem', margin: 0 }}>X Growth</h1>
+          {credits && <button onClick={loadCredits} title="Refresh balance" style={{ background: 'none', border: '1px solid ' + C.border, borderRadius: '1rem', padding: '0.15rem 0.7rem', color: credits.includes('overdrawn') || credits.includes('$0.00') ? C.red : C.green, fontFamily: 'inherit', fontSize: '0.76rem', fontWeight: 700, cursor: 'pointer' }}>{credits}</button>}
+        </div>
         {connected && <div style={{ color: C.green, fontSize: '0.82rem', marginBottom: '0.6rem' }}>Connected {connected}.</div>}
         {error && <div style={{ color: C.red, fontSize: '0.82rem', marginBottom: '0.6rem', overflowWrap: 'anywhere' }}>Connect failed: {error}</div>}
         {err && <div style={{ color: C.red, fontSize: '0.84rem', marginBottom: '0.8rem' }}>{err}</div>}
