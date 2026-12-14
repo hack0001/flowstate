@@ -37,7 +37,7 @@ export function ScheduleTab({ accts, drafts, reload }: { accts: XAcct[]; drafts:
                   <div style={{ fontSize: '0.86rem', fontWeight: 800, color: C.text }}>{hhmm(d.scheduled_for!)}</div>
                   <div style={{ fontSize: '0.68rem', color: COL[d.account_key] ?? C.cyan, fontWeight: 700 }}>{name(d.account_key)}</div>
                 </div>
-                <span style={{ flex: 1, fontSize: '0.84rem', lineHeight: 1.45, overflowWrap: 'anywhere' }}>{d.text}</span>
+                <span style={{ flex: 1, fontSize: '0.84rem', lineHeight: 1.45, overflowWrap: 'anywhere' }}>{d.text}{d.thread?.length ? <span style={{ color: C.purple }}>  + {d.thread.length} more in thread</span> : null}{d.quote_tweet_id ? <span style={{ color: C.amber }}>  (quote-tweet)</span> : null}{d.image_url ? <span style={{ color: C.cyan }}>  📷 image</span> : null}</span>
               </div>
               {editing === d.id ? (
                 <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>

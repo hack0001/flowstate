@@ -37,7 +37,17 @@ export function ScoutTab({ acct, watch, scouted, reload }: { acct: XAcct; watch:
     if (r.error) setMsg(r.error); else { setMsg('Added ' + r.created + ' drafts for ' + acct.name + '. See the Queue tab.'); setAdaptIn(''); reload() }
   }
   const myWatch = watch.filter(w => w.account_key === acct.key)
-  const list = scouted.filter(s => s.account_key === acct.key).sort((a, b) => b.score - a.score).slice(0, 30)
+  const [view, setView] = useState<'top' | 'saved'>('top')
+  const [analysing, setAnalysing] = useState<string | null>(null)
+  const all = scouted.filter(s => s.account_key === acct.key)
+  const list = (view === 'saved' ? all.filter(s => s.saved) : all).sort((a, b) => b.score - a.score).slice(0, 30)
+  async function analyse(id: string) {
+    setAnalysing(id); setMsg(null)
+    const r = await xRun({ action: 'analyse', id })
+    setAnalysing(null)
+    if (r.error) setMsg(r.error); else reload()
+  }
+  async function toggleSave(s: XScouted) { await supabase.from('x_scouted').update({ saved: !s.saved }).eq('tweet_id', s.tweet_id); reload() }
 
   async function add() {
     const h = handle.trim().replace(/^@/, '').replace(/^https?:\/\/(x|twitter)\.com\//i, '').split(/[/?]/)[0]
@@ -52,9 +62,9 @@ export function ScoutTab({ acct, watch, scouted, reload }: { acct: XAcct; watch:
     if (r.error) setMsg(r.error)
     else { setMsg('Scanned ' + r.scanned + ' accounts, found ' + r.tweets + ' tweets.' + (r.errors?.length ? ' Problems: ' + r.errors.join('; ') : '')); reload() }
   }
-  async function writeLike(id: string) {
-    setWritingFor(id); setMsg(null)
-    const r = await xRun<{ created: number }>({ action: 'generate', account: acct.key, count: 3, inspired: id })
+  async function writeLike(id: string, format?: string) {
+    setWritingFor(id + (format ?? '')); setMsg(null)
+    const r = await xRun<{ created: number }>({ action: 'generate', account: acct.key, count: 3, inspired: id, ...(format ? { format } : {}) })
     setWritingFor(null)
     if (r.error) setMsg(r.error); else { setMsg('Added ' + r.created + ' drafts based on that tweet. See the Queue tab.'); reload() }
   }
@@ -96,18 +106,26 @@ export function ScoutTab({ acct, watch, scouted, reload }: { acct: XAcct; watch:
         {myWatch.length === 0 && <span style={{ color: C.muted, fontSize: '0.8rem' }}>No accounts yet. Add 5 to 15 people whose tweets do well in this niche.</span>}
       </div>
 
-      <div style={{ fontSize: '0.68rem', letterSpacing: '0.12em', fontWeight: 800, color: C.muted, margin: '0 0 0.5rem' }}>TOP TWEETS FOUND ({list.length})</div>
+      <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', margin: '0 0 0.5rem' }}>
+        <span style={{ fontSize: '0.68rem', letterSpacing: '0.12em', fontWeight: 800, color: C.muted }}>TWEETS FOUND ({list.length})</span>
+        <button onClick={() => setView('top')} style={{ ...btn(view === 'top'), padding: '0.15rem 0.6rem', fontSize: '0.7rem' }}>Top</button>
+        <button onClick={() => setView('saved')} style={{ ...btn(view === 'saved', C.amber), padding: '0.15rem 0.6rem', fontSize: '0.7rem' }}>★ Saved ({all.filter(s => s.saved).length})</button>
+      </div>
       {scanning && <Spinner label="Reading tweets…" />}
       {list.map(s => (
         <div key={s.tweet_id} style={{ padding: '0.6rem 0.75rem', background: C.card, border: '1px solid ' + C.border, borderRadius: '0.7rem', marginBottom: '0.45rem' }}>
-          <div style={{ fontSize: '0.72rem', color: C.sec, marginBottom: '0.25rem' }}><b style={{ color: C.text }}>@{s.author}</b>{s.used && <span style={{ color: C.muted }}> · used</span>}</div>
+          <div style={{ fontSize: '0.72rem', color: C.sec, marginBottom: '0.25rem' }}><b style={{ color: C.text }}>@{s.author}</b>{s.used && <span style={{ color: C.muted }}> · used</span>}{s.has_media && <span style={{ color: C.cyan }}> · 📷 had an image</span>}</div>
           <div style={{ fontSize: '0.86rem', lineHeight: 1.45, overflowWrap: 'anywhere' }}>{s.text}</div>
+          {s.analysis && <div style={{ marginTop: '0.4rem', fontSize: '0.74rem', color: C.sec, lineHeight: 1.45 }}><b style={{ color: C.purple }}>{s.analysis.hook}</b> · {s.analysis.why}</div>}
           <div style={{ display: 'flex', gap: '0.8rem', alignItems: 'center', marginTop: '0.4rem', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '0.72rem', color: C.sec }}>♥ {s.likes} · ↻ {s.reposts} · 💬 {s.replies}</span>
             <span style={{ fontSize: '0.72rem', color: C.amber }} title="Engagement relative to the author's size">score {s.score}</span>
             {!s.tweet_id.startsWith('manual_') && s.author !== 'unknown' && !myWatch.some(w => w.handle.toLowerCase() === s.author.toLowerCase()) && <button onClick={() => watchAuthor(s.author)} style={{ ...btn(), padding: '0.15rem 0.5rem', fontSize: '0.68rem' }}>+ Watch @{s.author}</button>}
             {!s.tweet_id.startsWith('manual_') && <a href={`https://x.com/${s.author}/status/${s.tweet_id.split('_')[0]}`} target="_blank" rel="noopener noreferrer" style={{ fontSize: '0.72rem', color: C.cyan }}>Open</a>}
             <span style={{ flex: 1 }} />
+            <button onClick={() => toggleSave(s)} title={s.saved ? 'Remove from saved' : 'Save for later'} style={{ ...btn(s.saved, C.amber), padding: '0.3rem 0.5rem' }}>{s.saved ? '★' : '☆'}</button>
+            {!s.analysis && <button onClick={() => analyse(s.tweet_id)} disabled={analysing !== null} style={{ ...btn(), opacity: analysing !== null ? 0.5 : 1 }}>{analysing === s.tweet_id ? 'Analysing…' : 'Why it works'}</button>}
+            {!s.tweet_id.startsWith('manual_') && <button onClick={() => writeLike(s.tweet_id, 'quote')} disabled={writingFor !== null} title="Write commentary to post as a quote-tweet of this" style={{ ...btn(false, C.amber), opacity: writingFor !== null ? 0.5 : 1 }}>{writingFor === s.tweet_id + 'quote' ? 'Writing…' : 'Quote it'}</button>}
             <button onClick={() => writeLike(s.tweet_id)} disabled={writingFor !== null} style={{ ...btn(true), opacity: writingFor !== null ? 0.5 : 1 }}>{writingFor === s.tweet_id ? 'Writing…' : 'Write ones like this'}</button>
           </div>
         </div>

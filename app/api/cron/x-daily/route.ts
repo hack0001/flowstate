@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import crypto from 'crypto'
 import { requireUser, createSupabaseServiceClient } from '@/lib/supabaseServer'
 import { ACCOUNT_KEYS } from '@/lib/xGrowth'
-import { discoverTweets, learnTaste, refreshFollowers, refreshMetrics, runScout, connectedAccounts } from '@/lib/xJobs'
+import { discoverTweets, generatePlan, weeklyDrafts, learnTaste, refreshFollowers, refreshMetrics, runScout, connectedAccounts } from '@/lib/xJobs'
 
 // Vercel Cron, once a day: follower counts, post metrics, a gentle scout of the watchlist (5 accounts x 5 tweets,
 // each account at most every 2 days, to keep API reads cheap), and a taste-profile update when there is new feedback.
@@ -21,6 +21,8 @@ export async function GET(req: NextRequest) {
   await step('metrics', () => refreshMetrics())
   await step('scout', () => runScout({ handles: 5, perHandle: 5 }))
   if (new Date().getUTCDay() === 1) await step('discover', async () => { const r: Record<string, unknown> = {}; for (const k of ACCOUNT_KEYS) if ((await connectedAccounts(k)).length) r[k] = await discoverTweets(k).catch(e => ({ error: String(e) })); return r })   // Mondays only
+  if (new Date().getUTCDay() === 1) await step('plan', async () => { const r: Record<string, unknown> = {}; for (const k of ACCOUNT_KEYS) r[k] = await generatePlan(k).catch(e => ({ error: String(e) })); return r })
+  if (new Date().getUTCDay() === 1) await step('drafts', () => weeklyDrafts(8))   // fresh drafts to review, Mondays only
   await step('learn', async () => { const r: Record<string, unknown> = {}; for (const k of ACCOUNT_KEYS) if ((await connectedAccounts(k)).length) r[k] = await learnTaste(k).catch(e => ({ error: String(e) })); return r })
   const bad = Object.values(out).some(v => v && typeof v === 'object' && 'error' in (v as object))
   await createSupabaseServiceClient().from('notify_log').insert({ mode: 'x-daily', ok: !bad, detail: JSON.stringify(out).slice(0, 380) })

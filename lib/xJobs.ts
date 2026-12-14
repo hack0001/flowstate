@@ -1,5 +1,5 @@
 import { createSupabaseServiceClient } from '@/lib/supabaseServer'
-import { getMe, getUserByHandle, getUserTweets, getTweets, getTweetWithAuthor, searchRecent, postTweet, hasToken, xConfigured } from '@/lib/xApi'
+import { getMe, getUserByHandle, getUserTweets, getTweets, getTweetWithAuthor, searchRecent, uploadImage, postTweet, hasToken, xConfigured } from '@/lib/xApi'
 import { ACCOUNT_KEYS, RULES, claudeText, parseJson, engagement, loadAccount, nextFreeSlot } from '@/lib/xGrowth'
 
 // Server-only jobs behind the X Growth page and its crons. Each returns a small summary object.
@@ -78,7 +78,7 @@ export async function runScout(opts: { account?: string | null; handles?: number
           const m = t.public_metrics
           const likes = m?.like_count ?? 0, reposts = m?.retweet_count ?? 0, replies = m?.reply_count ?? 0, quotes = m?.quote_count ?? 0
           const eng = engagement({ likes, reposts, replies, quotes })
-          return { tweet_id: t.id, account_key: k, author: w.handle, text: t.text, posted_at: t.created_at ?? null, likes, reposts, replies, quotes, author_followers: followers, score: Math.round((eng / Math.max(followers ?? 0, 500)) * 1000 * 100) / 100, scanned_at: new Date().toISOString() }
+          return { tweet_id: t.id, account_key: k, author: w.handle, text: t.text, posted_at: t.created_at ?? null, likes, reposts, replies, quotes, author_followers: followers, score: Math.round((eng / Math.max(followers ?? 0, 500)) * 1000 * 100) / 100, scanned_at: new Date().toISOString(), has_media: !!t.attachments?.media_keys?.length }
         })
         if (rows.length) await db().from('x_scouted').upsert(rows, { onConflict: 'tweet_id' })
         await db().from('x_watch').update({ last_scanned: new Date().toISOString() }).eq('id', w.id)
@@ -90,13 +90,33 @@ export async function runScout(opts: { account?: string | null; handles?: number
 }
 
 // ---------- generate drafts ----------
-type Gen = { text: string; topic?: string; format?: string; inspired_by?: string | null }
+type Gen = { text: string; topic?: string; format?: string; inspired_by?: string | null; thread?: string[]; image_text?: string | null }
+export const FORMAT_GUIDE: Record<string, string> = {
+  'hot take': 'Every tweet is a punchy standalone hot take: a bold, counterintuitive opener, specific details where you are certain of them. The reader should think "wait, really?".',
+  'stat hook': 'Open with a striking fact or number, then one practical insight. Only use facts you are certain are true; never invent statistics.',
+  'funny': 'Every tweet is genuinely funny: dry, observational, self-aware humour that fits this niche (a setup then a punchline, relatable everyday pain, wry understatement, a sharp comparison). Specific beats generic. Never forced puns, never mocking people or groups, nothing offensive, no financial advice. Reads like something a witty person would actually post.',
+  'meme': 'Every tweet is the caption or setup for a meme-style image: short, funny and visual, built to be paired with a reaction or meme image. Put the image caption text in "image_text" (max 14 words).',
+  'explainer': 'Explain one concept in language anyone understands. Everyday analogy, zero jargon, never boring.',
+  'news reaction': 'React to a current trend in this niche with a clear, opinionated point of view. Never invent news, quotes or specifics.',
+  'thread': 'Each item is a THREAD: "text" is the hook tweet (a clear promise plus curiosity), and "thread" is an array of 3 to 5 follow-up tweets that build the argument, the last one a punchy takeaway. Every tweet under 270 characters, written to be read in order.',
+  'quote': 'Each tweet is COMMENTARY that will be posted as a quote-tweet of the picked tweet (it appears underneath yours). Add your own sharp insight or angle in 1 to 3 short lines under 250 characters. Do not repeat or paraphrase the quoted tweet.',
+}
+export const splitThread = (raw: string) => {
+  const parts = raw.split(/\n\s*---+\s*\n/).map(x => x.trim()).filter(Boolean)
+  if (!parts.length) throw new Error('Tweet is empty')
+  const bad = parts.findIndex(x => x.length > 280)
+  if (bad >= 0) throw new Error((parts.length > 1 ? 'Tweet ' + (bad + 1) + ' of the thread' : 'Tweet') + ' is over 280 characters (' + parts[bad].length + ')')
+  if (parts.length > 10) throw new Error('A thread can have at most 10 tweets')
+  return { text: parts[0], thread: parts.length > 1 ? parts.slice(1) : null }
+}
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 
-export async function generateDrafts(accountKey: string, count = 8, inspiredId?: string | null) {
+export async function generateDrafts(accountKey: string, count = 8, inspiredId?: string | null, opts: { format?: string; idea?: string } = {}) {
   const acct = await loadAccount(accountKey)
-  const n = Math.max(1, Math.min(15, count))
+  const fmt = opts.format && FORMAT_GUIDE[opts.format] ? opts.format : ''
+  const n = Math.max(1, Math.min(fmt === 'thread' ? 4 : 15, count))
   const d = db()
+  if (fmt === 'quote' && !inspiredId) throw new Error('Quote-tweets need a tweet to quote: use the Quote button on a scouted tweet')
   const [{ data: taste }, { data: approved }, { data: rejected }, { data: edited }, { data: top }, { data: recent }] = await Promise.all([
     d.from('x_taste').select('profile').eq('account_key', accountKey).maybeSingle(),
     d.from('x_drafts').select('text').eq('account_key', accountKey).in('status', ['scheduled', 'posted']).order('created_at', { ascending: false }).limit(8),
@@ -105,13 +125,19 @@ export async function generateDrafts(accountKey: string, count = 8, inspiredId?:
     d.from('x_posts').select('text,likes,reposts,replies,impressions').eq('account_key', accountKey).order('likes', { ascending: false }).limit(5),
     d.from('x_drafts').select('text').eq('account_key', accountKey).order('created_at', { ascending: false }).limit(40),
   ])
-  let inspo: { tweet_id: string; author: string; text: string; likes: number; reposts: number; score: number }[] = []
+  let inspo: { tweet_id: string; author: string; text: string; likes: number; reposts: number; score: number; analysis?: { hook?: string; why?: string } | null; has_media?: boolean }[] = []
   if (inspiredId) {
-    const { data } = await d.from('x_scouted').select('tweet_id,author,text,likes,reposts,score').eq('tweet_id', inspiredId)
+    const { data } = await d.from('x_scouted').select('tweet_id,author,text,likes,reposts,score,analysis,has_media').eq('tweet_id', inspiredId)
     inspo = (data ?? []) as typeof inspo
   } else {
-    const { data } = await d.from('x_scouted').select('tweet_id,author,text,likes,reposts,score').eq('account_key', accountKey).eq('used', false).order('score', { ascending: false }).limit(8)
+    const { data } = await d.from('x_scouted').select('tweet_id,author,text,likes,reposts,score,analysis,has_media').eq('account_key', accountKey).eq('used', false).order('score', { ascending: false }).limit(8)
     inspo = (data ?? []) as typeof inspo
+  }
+
+  const { data: notes } = opts.idea || inspiredId ? { data: [] as { text: string }[] } : await d.from('x_notes').select('text').eq('account_key', accountKey).eq('done', false).order('created_at', { ascending: false }).limit(6)
+  if (fmt === 'quote') {
+    const real = (inspiredId ?? '').split('_')[0]
+    if (!/^\d+$/.test(real)) throw new Error('Quote-tweets need a real tweet (use a link or a scouted tweet, not pasted text)')
   }
 
   const system = `You write tweets for the X account "${acct.name}"${acct.handle ? ' (@' + acct.handle + ')' : ''}.
@@ -125,16 +151,19 @@ ${acct.pillars}
 ${RULES}`
   const sec = (title: string, body: string | null) => (body && body.trim() ? `\n## ${title}\n${body}\n` : '')
   const user = `Write ${n} new tweets for this account.
+${fmt ? sec('REQUIRED FORMAT', FORMAT_GUIDE[fmt]) : sec('MIX OF TWEETS', 'Roughly one in five tweets should be genuinely funny: dry, observational, self-aware humour that fits the niche (setup then punchline, relatable pain, wry understatement). It is Twitter, so it should not all be serious. Never forced puns, never mocking people, nothing offensive. Set the format of those tweets to "funny".')}
+${opts.idea ? sec('THE OWNER\'S IDEA TO TURN INTO TWEETS (stay on this idea, give each tweet a different angle)', opts.idea) : ''}
+${sec('The owner\'s saved ideas (use or build on them where they fit)', (notes ?? []).map(x => '- ' + x.text).join('\n'))}
 ${sec('WHAT THE OWNER HAS LEARNED TO LIKE (follow this closely)', taste?.profile ?? null)}
 ${sec('Tweets the owner APPROVED (match this quality and feel)', (approved ?? []).map(x => '- ' + x.text).join('\n'))}
 ${sec('Tweets the owner REJECTED (avoid this)', (rejected ?? []).map(x => '- ' + x.text + (x.reject_reason ? '   [reason: ' + x.reject_reason + ']' : '')).join('\n'))}
 ${sec('How the owner EDITED AI drafts (learn the preferred wording)', (edited ?? []).filter(x => x.original_text !== x.text).map(x => 'AI wrote: ' + x.original_text + '\nOwner changed to: ' + x.text).join('\n\n'))}
 ${sec('This account\'s best performing posts', (top ?? []).map(x => `- ${x.text}   (${x.likes} likes, ${x.reposts} reposts, ${x.impressions} views)`).join('\n'))}
-${inspiredId ? '\n## THE OWNER PICKED THIS TWEET TO ADAPT\nIt worked well elsewhere. Keep the underlying insight and hook structure, but translate it into THIS account\'s niche, pillars and voice. Entirely new wording and examples, nothing that could pass as a copy. Give each of the ' + n + ' tweets a different angle.\n' : ''}${sec('Popular tweets from other accounts, for INSPIRATION ONLY (hook structure and angle, never wording)', inspo.map(x => `- [id ${x.tweet_id}] @${x.author}: ${x.text}   (${x.likes} likes, ${x.reposts} reposts)`).join('\n'))}
+${inspiredId ? '\n## THE OWNER PICKED THIS TWEET TO ADAPT\nIt worked well elsewhere. Keep the underlying insight and hook structure, but translate it into THIS account\'s niche, pillars and voice. Entirely new wording and examples, nothing that could pass as a copy. Give each of the ' + n + ' tweets a different angle.\n' : ''}${sec('Popular tweets from other accounts, for INSPIRATION ONLY (hook structure and angle, never wording)', inspo.map(x => `- [id ${x.tweet_id}] @${x.author}: ${x.text}   (${x.likes} likes, ${x.reposts} reposts)${x.has_media ? '   [this tweet had an image]' : ''}${x.analysis?.hook ? '   [hook: ' + x.analysis.hook + '; why it works: ' + (x.analysis.why ?? '') + ']' : ''}`).join('\n'))}
 ${sec('Already written recently (do NOT repeat these ideas)', (recent ?? []).slice(0, 25).map(x => '- ' + x.text).join('\n'))}
 
 Return ONLY a JSON array of exactly ${n} objects, no markdown:
-[{"text":"the tweet","topic":"which pillar it belongs to","format":"hot take | question | stat | story | list | myth vs reality | how-to","inspired_by":"the id of the inspiration tweet it drew on, or null"}]`
+[{"text":"the tweet"${fmt === 'thread' ? ',"thread":["follow-up 1","follow-up 2","follow-up 3"]' : ''},"topic":"which pillar it belongs to","format":"hot take | question | stat | story | list | myth vs reality | how-to","inspired_by":"the id of the inspiration tweet it drew on, or null","image_text":"for tweets that would do better with an image card: a short punchy headline of at most 80 characters to put on the image, otherwise null (use for roughly a third of tweets, mainly stat, list and hot-take tweets and ones inspired by a tweet that had an image)"}]`
 
   const raw = await claudeText(system, user, 4000)
   const list = parseJson<Gen[]>(raw)
@@ -143,7 +172,8 @@ Return ONLY a JSON array of exactly ${n} objects, no markdown:
     .filter(g => g && typeof g.text === 'string')
     .map(g => ({ ...g, text: g.text.trim() }))
     .filter(g => g.text.length > 10 && g.text.length <= 280 && !seen.has(norm(g.text)))
-    .map(g => ({ account_key: accountKey, text: g.text, topic: g.topic ?? null, format: g.format ?? null, inspired_by: g.inspired_by && inspo.some(i => i.tweet_id === g.inspired_by) ? g.inspired_by : null, source: 'ai', status: 'pending' }))
+    .filter(g => fmt !== 'thread' || (Array.isArray(g.thread) && g.thread.length >= 2 && g.thread.every(t => typeof t === 'string' && t.trim().length > 0 && t.length <= 280)))
+    .map(g => ({ account_key: accountKey, image_text: typeof g.image_text === 'string' && g.image_text.trim() ? g.image_text.trim().slice(0, 100) : null, text: g.text, thread: fmt === 'thread' ? g.thread!.map(t => t.trim()) : null, quote_tweet_id: fmt === 'quote' ? (inspiredId ?? '').split('_')[0] : null, topic: g.topic ?? null, format: fmt || (g.format ?? null), inspired_by: g.inspired_by && inspo.some(i => i.tweet_id === g.inspired_by) ? g.inspired_by : null, source: 'ai', status: 'pending' }))
   if (!rows.length) throw new Error('The AI returned no usable tweets. Try again.')
   const { error } = await d.from('x_drafts').insert(rows)
   if (error) throw new Error(error.message)
@@ -179,9 +209,23 @@ export async function postDraft(draftId: string) {
   const { data: dr } = await d.from('x_drafts').select('*').eq('id', draftId).maybeSingle()
   if (!dr) throw new Error('Draft not found')
   try {
-    const { data } = await postTweet(dr.account_key as string, dr.text as string)
+    let mediaId: string | undefined
+    if (dr.image_url) {
+      const img = await fetch(dr.image_url as string, { cache: 'no-store' })
+      if (!img.ok) throw new Error('Could not load the attached image (' + img.status + ')')
+      const mime = (img.headers.get('content-type') ?? 'image/png').split(';')[0]
+      mediaId = await uploadImage(dr.account_key as string, await img.arrayBuffer(), mime)
+    }
+    const { data } = await postTweet(dr.account_key as string, dr.text as string, { quoteId: (dr.quote_tweet_id as string | null) ?? undefined, mediaId })
     const now = new Date().toISOString()
-    await d.from('x_drafts').update({ status: 'posted', posted_at: now, tweet_id: data.id, error: null }).eq('id', draftId)
+    let threadError: string | null = null
+    if (Array.isArray(dr.thread)) {
+      let prev = data.id
+      for (const t of dr.thread as string[]) {
+        try { prev = (await postTweet(dr.account_key as string, t, { replyTo: prev })).data.id } catch (e) { threadError = 'Thread stopped part-way: ' + msg(e).slice(0, 200); break }
+      }
+    }
+    await d.from('x_drafts').update({ status: 'posted', posted_at: now, tweet_id: data.id, error: threadError }).eq('id', draftId)
     await d.from('x_posts').upsert({ tweet_id: data.id, account_key: dr.account_key, text: dr.text, topic: dr.topic, format: dr.format, posted_at: now, draft_id: dr.id }, { onConflict: 'tweet_id' })
     return { tweetId: data.id }
   } catch (e) {
@@ -210,14 +254,13 @@ export async function approveDraft(id: string, text?: string) {
   const d = db()
   const { data: dr } = await d.from('x_drafts').select('*').eq('id', id).maybeSingle()
   if (!dr) throw new Error('Draft not found')
-  const finalText = (text ?? dr.text as string).trim()
-  if (!finalText) throw new Error('Tweet is empty')
-  if (finalText.length > 280) throw new Error('Over 280 characters (' + finalText.length + ')')
+  const parsed = splitThread(text ?? [dr.text as string, ...((dr.thread as string[] | null) ?? [])].join('\n---\n'))
+  const finalText = parsed.text
   const acct = await loadAccount(dr.account_key as string)
   const { data: taken } = await d.from('x_drafts').select('scheduled_for').eq('account_key', dr.account_key).eq('status', 'scheduled').not('scheduled_for', 'is', null)
   const slot = nextFreeSlot(acct.post_times, (taken ?? []).map(t => t.scheduled_for as string))
   await d.from('x_drafts').update({
-    text: finalText, original_text: dr.original_text ?? (finalText !== dr.text ? dr.text : null),
+    text: finalText, thread: parsed.thread, original_text: dr.original_text ?? (finalText !== dr.text ? dr.text : null),
     status: 'scheduled', scheduled_for: slot, error: null, reject_reason: null,
   }).eq('id', id)
   return { scheduledFor: slot }
@@ -242,7 +285,7 @@ export async function adaptTweet(accountKey: string, input: { url?: string; text
     id = t.id
     const { data: ex } = await d.from('x_scouted').select('account_key').eq('tweet_id', id).maybeSingle()
     if (ex && ex.account_key !== accountKey) id = id + '_' + accountKey
-    row = { tweet_id: id, account_key: accountKey, author: u?.username ?? 'unknown', text: t.text, posted_at: t.created_at ?? null, likes, reposts, replies, quotes, author_followers: followers, score: Math.round(((likes + 2 * reposts + 2 * replies + 2 * quotes) / Math.max(followers ?? 0, 500)) * 1000 * 100) / 100, scanned_at: new Date().toISOString() }
+    row = { tweet_id: id, account_key: accountKey, author: u?.username ?? 'unknown', text: t.text, posted_at: t.created_at ?? null, likes, reposts, replies, quotes, author_followers: followers, score: Math.round(((likes + 2 * reposts + 2 * replies + 2 * quotes) / Math.max(followers ?? 0, 500)) * 1000 * 100) / 100, scanned_at: new Date().toISOString(), has_media: !!t.attachments?.media_keys?.length }
   } else if ((input.text ?? '').trim()) {
     id = 'manual_' + Date.now()
     row = { tweet_id: id, account_key: accountKey, author: 'pasted', text: input.text!.trim().slice(0, 1000), likes: 0, reposts: 0, replies: 0, quotes: 0, score: 0, scanned_at: new Date().toISOString() }
@@ -278,7 +321,7 @@ Example: ["(\\"options trading\\" OR \\"trading psychology\\" OR overtrading) -i
         const likes = pm?.like_count ?? 0, reposts = pm?.retweet_count ?? 0, replies = pm?.reply_count ?? 0, quotes = pm?.quote_count ?? 0
         if (likes < 10) continue
         const followers = u?.public_metrics?.followers_count ?? null
-        rows.set(t.id, { tweet_id: t.id, account_key: accountKey, author: u?.username ?? 'unknown', text: t.text, posted_at: t.created_at ?? null, likes, reposts, replies, quotes, author_followers: followers, score: Math.round(((likes + 2 * reposts + 2 * replies + 2 * quotes) / Math.max(followers ?? 0, 500)) * 1000 * 100) / 100, scanned_at: new Date().toISOString() })
+        rows.set(t.id, { tweet_id: t.id, account_key: accountKey, author: u?.username ?? 'unknown', text: t.text, posted_at: t.created_at ?? null, likes, reposts, replies, quotes, author_followers: followers, score: Math.round(((likes + 2 * reposts + 2 * replies + 2 * quotes) / Math.max(followers ?? 0, 500)) * 1000 * 100) / 100, scanned_at: new Date().toISOString(), has_media: !!t.attachments?.media_keys?.length })
       }
     } catch (e) { errors.push(msg(e)) }
   }
@@ -292,4 +335,151 @@ Example: ["(\\"options trading\\" OR \\"trading psychology\\" OR overtrading) -i
   }
   if (!list.length && errors.length) throw new Error(errors[0])
   return { found: list.length, queries, errors }
+}
+
+// ---------- why a tweet worked (hook analysis) ----------
+export async function analyseTweet(tweetId: string) {
+  const d = db()
+  const { data: t } = await d.from('x_scouted').select('text,author,likes,reposts,replies,author_followers').eq('tweet_id', tweetId).maybeSingle()
+  if (!t) throw new Error('Tweet not found')
+  const raw = await claudeText('You analyse why tweets perform. Return ONLY JSON.',
+    `Tweet by @${t.author} (${t.likes} likes, ${t.reposts} reposts, ${t.replies} replies${t.author_followers ? ', ' + t.author_followers + ' followers' : ''}):\n${t.text}\n\nReturn {"hook":"2-4 word name of the hook pattern, e.g. Stat Hook, Contrarian, Hard Truth, Relatable Loss, List, Story","why":"2 sentences on the psychological trigger and why it outperformed"}`, 500)
+  const a = parseJson<{ hook?: string; why?: string }>(raw)
+  const analysis = { hook: String(a.hook ?? '').slice(0, 60), why: String(a.why ?? '').slice(0, 400) }
+  await d.from('x_scouted').update({ analysis }).eq('tweet_id', tweetId)
+  return analysis
+}
+
+// ---------- video script for an idea ----------
+export async function writeScript(noteId: string) {
+  const d = db()
+  const { data: n } = await d.from('x_notes').select('text,account_key').eq('id', noteId).maybeSingle()
+  if (!n) throw new Error('Idea not found')
+  const acct = await loadAccount(n.account_key as string)
+  const script = await claudeText(`You write short talking-head video scripts (30 to 60 seconds) for the X account "${acct.name}". Voice: ${acct.voice}\nNo AI-sounding phrases, no em dashes, no invented statistics. Sound like a real person talking.`,
+    `Idea: ${n.text}\n\nWrite: HOOK (the first 3 seconds, makes people stop), 3 to 4 short TALKING POINTS as bullets, and a punchy CLOSE. Label the sections.`, 700)
+  await d.from('x_notes').update({ script }).eq('id', noteId)
+  return { script }
+}
+
+// ---------- shared: turn an account's topics into X search queries ----------
+async function buildQueries(acct: { name: string; pillars: string }, focus: string, extra = '') {
+  const raw = await claudeText(
+    'You write search queries for the X (Twitter) API v2 recent-search endpoint. Return ONLY a JSON array of 2 strings.',
+    `${extra}Account: ${acct.name}\nTopics: ${focus || acct.pillars}\nRules: each query uses plain keywords or short phrases (OR between alternatives, quotes around phrases, at most 4 alternatives), must end with " -is:retweet -is:reply lang:en", under 200 characters, no other operators. The 2 queries cover different angles of the niche.`, 600)
+  const q = parseJson<string[]>(raw).filter(x => typeof x === 'string' && x.length < 300).slice(0, 2)
+  if (!q.length) throw new Error('Could not build a search. Try again.')
+  return q
+}
+
+// ---------- Content Strategist: a 7-day plan ----------
+export async function generatePlan(accountKey: string) {
+  const d = db()
+  const acct = await loadAccount(accountKey)
+  const [{ data: taste }, { data: top }, { data: recent }, { data: inspo }, { data: notes }] = await Promise.all([
+    d.from('x_taste').select('profile').eq('account_key', accountKey).maybeSingle(),
+    d.from('x_posts').select('text,topic,format,likes,reposts,impressions').eq('account_key', accountKey).gt('checks', 0).order('likes', { ascending: false }).limit(8),
+    d.from('x_drafts').select('text').eq('account_key', accountKey).order('created_at', { ascending: false }).limit(25),
+    d.from('x_scouted').select('text,author,score,analysis').eq('account_key', accountKey).order('score', { ascending: false }).limit(8),
+    d.from('x_notes').select('text').eq('account_key', accountKey).eq('done', false).limit(6),
+  ])
+  const lines = (a: Record<string, unknown>[] | null, f: (x: Record<string, unknown>) => string) => (a ?? []).map(x => '- ' + f(x)).join('\n') || '(none yet)'
+  const raw = await claudeText(
+    `You are the content strategist for the X account "${acct.name}". Voice: ${acct.voice}\nPillars: ${acct.pillars}\n${RULES}`,
+    `Build a 7-day content plan: one slot per day, starting today (${new Date().toLocaleDateString('en-GB', { timeZone: 'Europe/London', weekday: 'long' })}). Vary formats and pillars (include 1 or 2 funny days), double down on what works, cover gaps the niche is covering.
+
+What the owner likes: ${taste?.profile || '(not learned yet)'}
+Best performing own posts:
+${lines(top, x => x.text + ' (' + x.likes + ' likes' + (x.format ? ', ' + x.format : '') + ')')}
+Popular tweets in the niche right now:
+${lines(inspo, x => '@' + x.author + ': ' + x.text + ((x.analysis as { hook?: string } | null)?.hook ? ' [' + (x.analysis as { hook: string }).hook + ']' : ''))}
+Owner's saved ideas:
+${lines(notes, x => String(x.text))}
+Recently written (do not repeat):
+${lines(recent, x => String(x.text))}
+
+Return ONLY a JSON array of exactly 7 objects: [{"day":"Mon","topic":"which pillar","format":"one of: hot take | stat hook | explainer | news reaction | funny | thread","angle":"the specific idea in one sentence","hook":"a draft opening line"}]`, 2500)
+  const items = parseJson<{ day: string; topic: string; format: string; angle: string; hook: string }[]>(raw)
+    .filter(i => i && typeof i.angle === 'string').slice(0, 7)
+    .map(i => ({ day: String(i.day ?? '').slice(0, 12), topic: String(i.topic ?? '').slice(0, 60), format: FORMAT_GUIDE[i.format] && i.format !== 'quote' ? i.format : 'hot take', angle: i.angle.slice(0, 300), hook: String(i.hook ?? '').slice(0, 280) }))
+  if (!items.length) throw new Error('The AI returned no plan. Try again.')
+  const { error } = await d.from('x_plan').insert({ account_key: accountKey, items })
+  if (error) throw new Error(error.message)
+  return { items: items.length }
+}
+
+// ---------- Engagement Hunter: fresh conversations worth joining, with reply drafts ----------
+// You post the replies yourself (X bans automated replies); this only finds the tweets and drafts options.
+export async function huntEngagement(accountKey: string, topic?: string | null) {
+  const d = db()
+  const acct = await loadAccount(accountKey)
+  const [query] = await buildQueries(acct, (topic ?? '').trim(), 'Find tweets posted in the last 12 hours that someone in this niche could add a smart reply to.\n')
+  const since = new Date(Date.now() - 12 * 3600_000).toISOString()
+  const r = await searchRecent(accountKey, query, 30, since)
+  const now = Date.now()
+  const cands = (r.data ?? []).map(t => {
+    const u = r.includes?.users?.find(x => x.id === t.author_id)
+    const pm = t.public_metrics
+    const hours = Math.max(0.5, (now - new Date(t.created_at ?? now).getTime()) / 3600_000)
+    const followers = u?.public_metrics?.followers_count ?? 0
+    const likes = pm?.like_count ?? 0, replies = pm?.reply_count ?? 0
+    return { t, u, followers, likes, replies, score: ((likes + 2 * replies) / (hours + 2)) * Math.log10(followers + 10) }
+  }).filter(c => c.u && c.followers >= 500 && c.likes >= 3 && c.replies <= 80 && c.t.text.length > 40 && c.u.username.toLowerCase() !== (acct.handle ?? '').toLowerCase())
+    .sort((a, b) => b.score - a.score).slice(0, 8)
+  if (!cands.length) return { found: 0 }
+  const { data: have } = await d.from('x_engage').select('tweet_id').eq('account_key', accountKey).in('tweet_id', cands.map(c => c.t.id))
+  const haveSet = new Set((have ?? []).map(x => x.tweet_id as string))
+  const fresh = cands.filter(c => !haveSet.has(c.t.id))
+  if (!fresh.length) return { found: 0 }
+  const raw = await claudeText(
+    `You draft replies for the X account "${acct.name}". Voice: ${acct.voice}\nPillars: ${acct.pillars}`,
+    `For each tweet below write 2 different reply options the account could post. Each reply: under 240 characters, adds a real insight, a sharp opinion or a good question, sounds like a person (not a brand), no links, no hashtags, no flattery ("great post"), no self-promotion, no invented facts, no AI-sounding phrases or em dashes.
+
+${fresh.map(c => `[id ${c.t.id}] @${c.u!.username}: ${c.t.text}`).join('\n\n')}
+
+Return ONLY JSON: [{"id":"the id","replies":["option 1","option 2"]}]`, 2500)
+  const drafts = parseJson<{ id: string; replies: string[] }[]>(raw)
+  const rows = fresh.map(c => ({
+    account_key: accountKey, tweet_id: c.t.id, author: c.u!.username, author_followers: c.followers, text: c.t.text, likes: c.likes, replies: c.replies, posted_at: c.t.created_at ?? null,
+    reply_options: (drafts.find(x => x.id === c.t.id)?.replies ?? []).filter(x => typeof x === 'string' && x.length <= 280).slice(0, 2),
+  })).filter(x => x.reply_options.length)
+  if (rows.length) { const { error } = await d.from('x_engage').insert(rows); if (error) throw new Error(error.message) }
+  return { found: rows.length }
+}
+
+// ---------- Growth Analyst + Competitor Spy: plain-English review ----------
+export async function reviewGrowth(accountKey: string) {
+  const d = db()
+  const acct = await loadAccount(accountKey)
+  const [{ data: posts }, { data: follows }, { data: comp }] = await Promise.all([
+    d.from('x_posts').select('text,topic,format,posted_at,likes,reposts,replies,impressions').eq('account_key', accountKey).gt('checks', 0).order('posted_at', { ascending: false }).limit(40),
+    d.from('x_follower_log').select('day,followers').eq('account_key', accountKey).order('day', { ascending: false }).limit(30),
+    d.from('x_scouted').select('text,author,likes,reposts,score,analysis').eq('account_key', accountKey).order('score', { ascending: false }).limit(10),
+  ])
+  if (!posts?.length) throw new Error('No measured posts yet. Post a few tweets and check back after a day.')
+  const f = follows ?? []
+  const gained = f.length > 1 ? f[0].followers - f[f.length - 1].followers : null
+  const text = await claudeText(`You are a blunt, practical X growth analyst for "${acct.name}". Plain English, no hype, no AI-sounding phrases, no em dashes.`,
+    `Pillars: ${acct.pillars}
+Follower change over the period: ${gained === null ? 'unknown' : gained}
+Own posts (newest first):
+${posts.map(p => `- [${p.topic ?? '?'} / ${p.format ?? '?'} / ${new Date(p.posted_at as string).toLocaleString('en-GB', { timeZone: 'Europe/London', weekday: 'short', hour: '2-digit' })}] ${String(p.text).slice(0, 140)} => ${p.likes} likes, ${p.reposts} reposts, ${p.replies} replies, ${p.impressions ?? 0} views`).join('\n')}
+Top tweets from competitors and the niche:
+${(comp ?? []).map(c => `- @${c.author}: ${String(c.text).slice(0, 140)} (${c.likes} likes)${(c.analysis as { hook?: string } | null)?.hook ? ' [' + (c.analysis as { hook: string }).hook + ']' : ''}`).join('\n') || '(none scouted)'}
+
+Write under 220 words in three short sections with these exact headings: "What is working", "Gaps vs competitors", "Do next week" (3 specific actions). Use only the data above.`, 900)
+  return { review: text.trim() }
+}
+
+// ---------- weekly batch: fresh drafts for every connected account (cron) ----------
+export async function weeklyDrafts(count = 8) {
+  const out: Record<string, unknown> = {}
+  for (const k of await connectedAccounts()) {
+    try {
+      const { count: pending } = await db().from('x_drafts').select('id', { count: 'exact', head: true }).eq('account_key', k).eq('status', 'pending')
+      if ((pending ?? 0) >= 12) { out[k] = { skipped: 'already ' + pending + ' waiting for review' }; continue }
+      out[k] = await generateDrafts(k, count)
+    } catch (e) { out[k] = { error: msg(e) } }
+  }
+  return out
 }

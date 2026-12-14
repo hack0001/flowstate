@@ -31,6 +31,9 @@ function Bars({ rows, color }: { rows: { label: string; value: number; n: number
 export function AnalyticsTab({ acct, posts, follows, reload }: { acct: XAcct; posts: XPost[]; follows: XFollow[]; reload: () => void }) {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
+  const [review, setReview] = useState<string | null>(null)
+  const [reviewing, setReviewing] = useState(false)
+  async function runReview() { setReviewing(true); setMsg(null); const r = await xRun<{ review: string }>({ action: 'review', account: acct.key }); setReviewing(false); if (r.error) setMsg(r.error); else setReview(r.review) }
   const mine = useMemo(() => posts.filter(p => p.account_key === acct.key), [posts, acct.key])
   const measured = mine.filter(p => p.checks > 0)
   const f = useMemo(() => follows.filter(x => x.account_key === acct.key).sort((a, b) => a.day.localeCompare(b.day)), [follows, acct.key])
@@ -73,6 +76,13 @@ export function AnalyticsTab({ acct, posts, follows, reload }: { acct: XAcct; po
         {msg && <span style={{ fontSize: '0.76rem', color: msg === 'Updated.' ? C.green : C.red }}>{msg}</span>}
       </div>
 
+      <div style={{ background: C.surface, border: '1px solid ' + C.border, borderRadius: '0.8rem', padding: '0.8rem', marginBottom: '1rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem', marginBottom: review ? '0.5rem' : 0 }}>
+          <span style={{ fontSize: '0.68rem', letterSpacing: '0.12em', fontWeight: 800, color: C.muted }}>AI GROWTH REVIEW</span>
+          <button onClick={runReview} disabled={reviewing} style={{ padding: '0.3rem 0.7rem', background: C.card, border: '1px solid ' + C.border, borderRadius: '0.5rem', color: C.cyan, fontFamily: 'inherit', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer', opacity: reviewing ? 0.5 : 1 }}>{reviewing ? 'Analysing…' : 'What is working, and what next?'}</button>
+        </div>
+        {review && <div style={{ whiteSpace: 'pre-wrap', fontSize: '0.82rem', lineHeight: 1.55 }}>{review}</div>}
+      </div>
       <div style={{ background: C.surface, border: '1px solid ' + C.border, borderRadius: '0.8rem', padding: '0.8rem', marginBottom: '1rem' }}>
         <div style={{ fontSize: '0.68rem', letterSpacing: '0.12em', fontWeight: 800, color: C.muted, marginBottom: '0.4rem' }}>FOLLOWERS (LAST 60 DAYS)</div>
         {pts.length > 1 ? <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 90 }} preserveAspectRatio="none"><polyline points={path} fill="none" stroke={C.cyan} strokeWidth="2" /></svg>

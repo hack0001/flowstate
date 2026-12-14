@@ -5,21 +5,25 @@ import { ChevronLeft } from 'lucide-react'
 import { C } from '@/lib/theme'
 import { supabase } from '@/lib/supabase'
 import { Spinner } from '@/components/Spinner'
-import { type XAcct, type XDraft, type XWatch, type XScouted, type XPost, type XFollow, xRun } from '@/lib/xTypes'
+import { type XAcct, type XDraft, type XWatch, type XScouted, type XNote, type XPlan, type XEngage, type XPost, type XFollow, xRun } from '@/lib/xTypes'
 import { QueueTab } from '@/components/xgrowth/QueueTab'
+import { PlanTab } from '@/components/xgrowth/PlanTab'
+import { EngageTab } from '@/components/xgrowth/EngageTab'
+import { TodayTab } from '@/components/xgrowth/TodayTab'
+import { IdeasTab } from '@/components/xgrowth/IdeasTab'
 import { ScheduleTab } from '@/components/xgrowth/ScheduleTab'
 import { ScoutTab } from '@/components/xgrowth/ScoutTab'
 import { AnalyticsTab } from '@/components/xgrowth/AnalyticsTab'
 import { SetupTab, type XStatus } from '@/components/xgrowth/SetupTab'
 
 type Taste = { account_key: string; profile: string; based_on: number; updated_at: string }
-const TABS = [['queue', 'Queue'], ['schedule', 'Schedule'], ['scout', 'Scout'], ['analytics', 'Analytics'], ['setup', 'Setup']] as const
+const TABS = [['today', 'Today'], ['plan', 'Plan'], ['queue', 'Queue'], ['schedule', 'Schedule'], ['scout', 'Scout'], ['engage', 'Engage'], ['ideas', 'Ideas'], ['analytics', 'Analytics'], ['setup', 'Setup']] as const
 type Tab = typeof TABS[number][0]
 
 function XGrowth() {
   const router = useRouter()
   const sp = useSearchParams()
-  const [tab, setTab] = useState<Tab>((TABS.find(t => t[0] === sp.get('tab'))?.[0]) ?? 'queue')
+  const [tab, setTab] = useState<Tab>((TABS.find(t => t[0] === sp.get('tab'))?.[0]) ?? 'today')
   const [accts, setAccts] = useState<XAcct[]>([])
   const [key, setKey] = useState<string>('')
   const [drafts, setDrafts] = useState<XDraft[]>([])
@@ -27,6 +31,9 @@ function XGrowth() {
   const [scouted, setScouted] = useState<XScouted[]>([])
   const [posts, setPosts] = useState<XPost[]>([])
   const [follows, setFollows] = useState<XFollow[]>([])
+  const [notes, setNotes] = useState<XNote[]>([])
+  const [plans, setPlans] = useState<XPlan[]>([])
+  const [engage, setEngage] = useState<XEngage[]>([])
   const [tastes, setTastes] = useState<Taste[]>([])
   const [status, setStatus] = useState<XStatus>(null)
   const [loading, setLoading] = useState(true)
@@ -34,7 +41,7 @@ function XGrowth() {
   const [credits, setCredits] = useState<string>('')
 
   const reload = useCallback(async () => {
-    const [a, d, w, s, p, f, t] = await Promise.all([
+    const [a, d, w, s, p, f, t, nt, pl, en] = await Promise.all([
       supabase.from('x_accounts').select('*').order('name'),
       supabase.from('x_drafts').select('*').order('created_at', { ascending: false }).limit(300),
       supabase.from('x_watch').select('*').order('handle'),
@@ -42,12 +49,15 @@ function XGrowth() {
       supabase.from('x_posts').select('*').order('posted_at', { ascending: false }).limit(500),
       supabase.from('x_follower_log').select('*').order('day', { ascending: false }).limit(400),
       supabase.from('x_taste').select('*'),
+      supabase.from('x_notes').select('*').order('created_at', { ascending: false }).limit(200),
+      supabase.from('x_plan').select('*').order('created_at', { ascending: false }).limit(10),
+      supabase.from('x_engage').select('*').order('created_at', { ascending: false }).limit(200),
     ])
-    const first = [a, d, w, s, p, f, t].find(r => r.error)
-    if (first?.error) setErr(/does not exist|schema cache/i.test(first.error.message) ? 'Tables missing. Run supabase/migrations/075_x_growth.sql in the Supabase SQL editor.' : first.error.message)
+    const first = [a, d, w, s, p, f, t, nt, pl, en].find(r => r.error)
+    if (first?.error) setErr(/does not exist|schema cache/i.test(first.error.message) ? 'Tables missing. Run supabase/migrations/075_x_growth.sql and 076_x_growth_extras.sql and 077_x_plan_engage.sql in the Supabase SQL editor.' : first.error.message)
     else setErr(null)
     setAccts((a.data ?? []) as XAcct[]); setDrafts((d.data ?? []) as XDraft[]); setWatch((w.data ?? []) as XWatch[])
-    setScouted((s.data ?? []) as XScouted[]); setPosts((p.data ?? []) as XPost[]); setFollows((f.data ?? []) as XFollow[]); setTastes((t.data ?? []) as Taste[])
+    setScouted((s.data ?? []) as XScouted[]); setPosts((p.data ?? []) as XPost[]); setFollows((f.data ?? []) as XFollow[]); setTastes((t.data ?? []) as Taste[]); setNotes((nt.data ?? []) as XNote[]); setPlans((pl.data ?? []) as XPlan[]); setEngage((en.data ?? []) as XEngage[])
     setKey(k => k || ((a.data ?? [])[0] as XAcct | undefined)?.key || '')
     setLoading(false)
   }, [])
@@ -86,12 +96,16 @@ function XGrowth() {
                 </button>
               })}
             </div>
-            <div style={{ display: 'flex', gap: '1.2rem', borderBottom: '1px solid ' + C.border, marginBottom: '1rem' }}>
+            <div style={{ display: 'flex', gap: '1.2rem', borderBottom: '1px solid ' + C.border, marginBottom: '1rem', overflowX: 'auto', whiteSpace: 'nowrap' }}>
               {TABS.map(([k, label]) => <button key={k} onClick={() => setTab(k)} style={{ background: 'none', border: 'none', borderBottom: '2px solid ' + (tab === k ? C.cyan : 'transparent'), color: tab === k ? C.cyan : C.sec, padding: '0.5rem 0', fontFamily: 'inherit', fontWeight: 700, fontSize: '0.86rem', cursor: 'pointer' }}>{label}{k === 'schedule' && drafts.some(d => d.status === 'scheduled') ? ` (${drafts.filter(d => d.status === 'scheduled').length})` : ''}</button>)}
             </div>
+            {tab === 'today' && <TodayTab key={acct.key} acct={acct} drafts={drafts} watch={watch} go={t => setTab(t as Tab)} />}
+            {tab === 'plan' && <PlanTab key={acct.key} acct={acct} plan={plans.find(p => p.account_key === key) ?? null} reload={reload} />}
+            {tab === 'engage' && <EngageTab acct={acct} items={engage} reload={reload} />}
             {tab === 'queue' && <QueueTab acct={acct} drafts={drafts.filter(d => d.account_key === key)} scouted={scouted} reload={reload} />}
             {tab === 'schedule' && <ScheduleTab accts={accts} drafts={drafts} reload={reload} />}
             {tab === 'scout' && <ScoutTab acct={acct} watch={watch} scouted={scouted} reload={reload} />}
+            {tab === 'ideas' && <IdeasTab acct={acct} notes={notes} reload={reload} />}
             {tab === 'analytics' && <AnalyticsTab acct={acct} posts={posts} follows={follows} reload={reload} />}
             {tab === 'setup' && <SetupTab key={acct.key} acct={acct} taste={tastes.find(t => t.account_key === key) ?? null} status={status} reload={reload} />}
           </>

@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireUser, createSupabaseServiceClient } from '@/lib/supabaseServer'
 import { ACCOUNT_KEYS, londonToUtc } from '@/lib/xGrowth'
 import { xConfigured, getCredits, diagnose } from '@/lib/xApi'
-import { approveDraft, adaptTweet, discoverTweets, generateDrafts, learnTaste, postDraft, postDue, refreshFollowers, refreshMetrics, runScout } from '@/lib/xJobs'
+import { createDraftImage, imagesConfigured, IMAGE_STYLES, type ImageStyle } from '@/lib/xImages'
+import { approveDraft, adaptTweet, analyseTweet, generatePlan, huntEngagement, reviewGrowth, writeScript, splitThread, discoverTweets, generateDrafts, learnTaste, postDraft, postDue, refreshFollowers, refreshMetrics, runScout } from '@/lib/xJobs'
 
 // One endpoint for every button on the X Growth page.
 export const maxDuration = 60
-type Body = { action?: string; account?: string; id?: string; text?: string; reason?: string; count?: number; inspired?: string; url?: string; date?: string; time?: string }
+type Body = { action?: string; account?: string; id?: string; text?: string; reason?: string; count?: number; inspired?: string; url?: string; date?: string; time?: string; format?: string; idea?: string; noteId?: string; style?: string }
 
 export async function POST(req: NextRequest) {
   const auth = await requireUser()
@@ -16,7 +17,7 @@ export async function POST(req: NextRequest) {
   const db = createSupabaseServiceClient()
   try {
     switch (b.action) {
-      case 'status': return NextResponse.json({ ok: true, xConfigured: xConfigured(), claude: !!process.env.ANTHROPIC_API_KEY, cron: !!process.env.CRON_SECRET })
+      case 'status': return NextResponse.json({ ok: true, xConfigured: xConfigured(), claude: !!process.env.ANTHROPIC_API_KEY, cron: !!process.env.CRON_SECRET, images: imagesConfigured() })
       case 'credits': {
         if (!acct) throw new Error('Pick an account')
         try { return NextResponse.json({ ok: true, ...(await getCredits(acct)).data }) }
@@ -33,7 +34,23 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ok: true, scheduledFor: iso })
       }
       case 'discover': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await discoverTweets(acct, b.text)) })
-      case 'generate': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await generateDrafts(acct, b.count ?? 8, b.inspired ?? null)) })
+      case 'analyse': if (!b.id) throw new Error('Missing id'); return NextResponse.json({ ok: true, ...(await analyseTweet(b.id)) })
+      case 'script': if (!b.noteId) throw new Error('Missing idea'); return NextResponse.json({ ok: true, ...(await writeScript(b.noteId)) })
+      case 'idea': {
+        if (!acct || !b.idea?.trim()) throw new Error('Pick an account and an idea')
+        const r = await generateDrafts(acct, b.count ?? 3, null, { idea: b.idea, format: b.format })
+        if (b.noteId) await db.from('x_notes').update({ done: true }).eq('id', b.noteId)
+        return NextResponse.json({ ok: true, ...r })
+      }
+      case 'plan': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await generatePlan(acct)) })
+      case 'engage': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await huntEngagement(acct, b.text)) })
+      case 'review': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await reviewGrowth(acct)) })
+      case 'image': {
+        if (!b.id) throw new Error('Missing draft')
+        const style = (IMAGE_STYLES as string[]).includes(b.style ?? '') ? b.style as ImageStyle : 'photo'
+        return NextResponse.json({ ok: true, ...(await createDraftImage(b.id, style, b.text)) })
+      }
+      case 'generate': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await generateDrafts(acct, b.count ?? 8, b.inspired ?? null, { format: b.format, idea: b.idea })) })
       case 'scout': return NextResponse.json({ ok: true, ...(await runScout({ account: acct, handles: 20, perHandle: 5, force: true })) })
       case 'learn': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await learnTaste(acct, true)) })
       case 'refresh': return NextResponse.json({ ok: true, followers: await refreshFollowers(acct), metrics: await refreshMetrics(acct) })
@@ -41,9 +58,9 @@ export async function POST(req: NextRequest) {
       case 'approve': if (!b.id) throw new Error('Missing id'); return NextResponse.json({ ok: true, ...(await approveDraft(b.id, b.text)) })
       case 'savetext': {
         if (!b.id || !b.text?.trim()) throw new Error('Missing text')
-        if (b.text.length > 280) throw new Error('Over 280 characters')
+        const p = splitThread(b.text)
         const { data: dr } = await db.from('x_drafts').select('text,original_text').eq('id', b.id).maybeSingle()
-        await db.from('x_drafts').update({ text: b.text.trim(), original_text: dr?.original_text ?? (dr && dr.text !== b.text.trim() ? dr.text : null) }).eq('id', b.id)
+        await db.from('x_drafts').update({ text: p.text, thread: p.thread, original_text: dr?.original_text ?? (dr && dr.text !== p.text ? dr.text : null) }).eq('id', b.id)
         return NextResponse.json({ ok: true })
       }
       case 'reject': if (!b.id) throw new Error('Missing id'); await db.from('x_drafts').update({ status: 'rejected', reject_reason: b.reason ?? null, scheduled_for: null }).eq('id', b.id); return NextResponse.json({ ok: true })
@@ -51,9 +68,9 @@ export async function POST(req: NextRequest) {
       case 'postnow': {
         if (!b.id) throw new Error('Missing id')
         if (b.text?.trim()) {   // post exactly what is on screen, keeping the AI original for learning
-          if (b.text.length > 280) throw new Error('Over 280 characters')
+          const p = splitThread(b.text)
           const { data: dr } = await db.from('x_drafts').select('text,original_text').eq('id', b.id).maybeSingle()
-          await db.from('x_drafts').update({ text: b.text.trim(), original_text: dr?.original_text ?? (dr && dr.text !== b.text.trim() ? dr.text : null) }).eq('id', b.id)
+          await db.from('x_drafts').update({ text: p.text, thread: p.thread, original_text: dr?.original_text ?? (dr && dr.text !== p.text ? dr.text : null) }).eq('id', b.id)
         }
         return NextResponse.json({ ok: true, ...(await postDraft(b.id)) })
       }

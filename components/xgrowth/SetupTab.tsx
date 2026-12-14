@@ -4,7 +4,7 @@ import { C } from '@/lib/theme'
 import { supabase } from '@/lib/supabase'
 import { type XAcct, xRun } from '@/lib/xTypes'
 
-export type XStatus = { xConfigured: boolean; claude: boolean; cron: boolean } | null
+export type XStatus = { xConfigured: boolean; claude: boolean; cron: boolean; images?: boolean } | null
 const area: React.CSSProperties = { width: '100%', boxSizing: 'border-box', background: C.surface, border: '1px solid ' + C.border, borderRadius: '0.5rem', padding: '0.5rem 0.7rem', color: C.text, fontFamily: 'inherit', fontSize: '0.82rem', lineHeight: 1.45, outline: 'none', resize: 'vertical' }
 const btn = (on = false, color: string = C.cyan): React.CSSProperties => ({ padding: '0.4rem 0.75rem', borderRadius: '0.5rem', border: '1px solid ' + (on ? color : C.border), background: on ? color + '22' : C.card, color: on ? color : C.text, fontFamily: 'inherit', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' })
 const h = (t: string) => <div style={{ fontSize: '0.68rem', letterSpacing: '0.12em', fontWeight: 800, color: C.muted, margin: '1.1rem 0 0.4rem' }}>{t}</div>
@@ -79,6 +79,7 @@ export function SetupTab({ acct, taste, status, reload }: { acct: XAcct; taste: 
       {flag(status?.xConfigured, 'X_CLIENT_ID and X_CLIENT_SECRET set in Vercel')}
       {flag(status?.claude, 'ANTHROPIC_API_KEY set in Vercel')}
       {flag(status?.cron, 'CRON_SECRET set in Vercel (needed for scheduled posting)')}
+      {flag(status?.images, 'OPENAI_API_KEY set in Vercel (AI image generation, about 5p per image)')}
       <ol style={{ fontSize: '0.78rem', color: C.sec, lineHeight: 1.7, paddingLeft: '1.2rem', margin: '0.6rem 0 0' }}>
         <li>Run <code>075_x_growth.sql</code> in the Supabase SQL editor.</li>
         <li>At console.x.com create an app, turn on OAuth 2.0 user authentication: type Web App, permissions Read and write.</li>
