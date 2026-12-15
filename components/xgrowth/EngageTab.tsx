@@ -11,12 +11,13 @@ export function EngageTab({ acct, items, reload }: { acct: XAcct; items: XEngage
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
   const [topic, setTopic] = useState('')
+  const [mode, setMode] = useState<'big' | 'fresh'>('big')
   const [copied, setCopied] = useState<string | null>(null)
   const mine = items.filter(i => i.account_key === acct.key && i.status === 'new')
 
   async function hunt() {
     setBusy(true); setMsg(null)
-    const r = await xRun<{ found: number }>({ action: 'engage', account: acct.key, text: topic })
+    const r = await xRun<{ found: number }>({ action: 'engage', account: acct.key, text: topic, mode })
     setBusy(false)
     if (r.error) setMsg(r.error); else { setMsg(r.found ? 'Found ' + r.found + ' conversations.' : 'Nothing new worth joining right now. Try again later or add a topic.'); reload() }
   }
@@ -25,9 +26,12 @@ export function EngageTab({ acct, items, reload }: { acct: XAcct; items: XEngage
 
   return (
     <div>
-      <p style={{ color: C.sec, fontSize: '0.8rem', margin: '0 0 0.7rem', lineHeight: 1.5 }}>Finds fresh tweets (last 12 hours) from bigger accounts in the niche that are worth replying to, and drafts 2 replies each. <b style={{ color: C.text }}>You post the replies yourself</b>: copy one, open the tweet, paste it. X bans automated replies, and replies from you are what build an audience. Costs about 15 cents per search.</p>
+      <p style={{ color: C.sec, fontSize: '0.8rem', margin: '0 0 0.7rem', lineHeight: 1.5 }}>Finds tweets worth replying to and drafts 2 replies each. <b style={{ color: C.text }}>Big accounts</b> shows tweets from large accounts (20k+ followers) that did well in the last 24 hours: a good early reply to these is seen by thousands. <b style={{ color: C.text }}>Fresh &amp; rising</b> shows newer tweets from smaller accounts, where you are more likely to get a reply back. Accounts on your watchlist rank higher. <b style={{ color: C.text }}>You post the replies yourself</b>: copy one, open the tweet, paste it. X bans automated replies, and replies from you are what build an audience. Big accounts costs about 30 cents per search, Fresh & rising about 15.</p>
       <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.8rem' }}>
         <input value={topic} onChange={e => setTopic(e.target.value)} onKeyDown={e => e.key === 'Enter' && hunt()} placeholder="optional topic (blank = this account's topics)" style={{ flex: '1 1 16rem', background: C.surface, border: '1px solid ' + C.border, borderRadius: '0.5rem', padding: '0.45rem 0.7rem', color: C.text, fontFamily: 'inherit', fontSize: '0.85rem', outline: 'none' }} />
+        <select value={mode} onChange={e => setMode(e.target.value as 'big' | 'fresh')} style={{ background: C.surface, color: C.text, border: '1px solid ' + C.border, borderRadius: '0.5rem', padding: '0.4rem', fontFamily: 'inherit' }}>
+          <option value="big">Big accounts</option><option value="fresh">Fresh &amp; rising</option>
+        </select>
         <button onClick={hunt} disabled={busy || !acct.connected_at} style={{ ...btn(true), opacity: busy || !acct.connected_at ? 0.5 : 1 }}>{busy ? 'Searching…' : 'Find conversations'}</button>
       </div>
       {msg && <div style={{ fontSize: '0.78rem', color: msg.startsWith('Found') ? C.green : msg.startsWith('Nothing') ? C.amber : C.red, marginBottom: '0.6rem', overflowWrap: 'anywhere' }}>{msg}</div>}

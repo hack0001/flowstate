@@ -3,11 +3,11 @@ import { requireUser, createSupabaseServiceClient } from '@/lib/supabaseServer'
 import { ACCOUNT_KEYS, londonToUtc } from '@/lib/xGrowth'
 import { xConfigured, getCredits, diagnose } from '@/lib/xApi'
 import { createDraftImage, imagesConfigured, IMAGE_STYLES, type ImageStyle } from '@/lib/xImages'
-import { approveDraft, adaptTweet, analyseTweet, generatePlan, huntEngagement, reviewGrowth, writeScript, splitThread, discoverTweets, generateDrafts, learnTaste, postDraft, postDue, refreshFollowers, refreshMetrics, runScout } from '@/lib/xJobs'
+import { approveDraft, adaptTweet, analyseTweet, refreshNews, generatePlan, huntEngagement, reviewGrowth, writeScript, splitThread, discoverTweets, generateDrafts, learnTaste, postDraft, postDue, refreshFollowers, refreshMetrics, runScout } from '@/lib/xJobs'
 
 // One endpoint for every button on the X Growth page.
 export const maxDuration = 60
-type Body = { action?: string; account?: string; id?: string; text?: string; reason?: string; count?: number; inspired?: string; url?: string; date?: string; time?: string; format?: string; idea?: string; noteId?: string; style?: string }
+type Body = { action?: string; account?: string; id?: string; text?: string; reason?: string; count?: number; inspired?: string; url?: string; date?: string; time?: string; format?: string; idea?: string; noteId?: string; style?: string; mode?: string }
 
 export async function POST(req: NextRequest) {
   const auth = await requireUser()
@@ -43,13 +43,14 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ok: true, ...r })
       }
       case 'plan': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await generatePlan(acct)) })
-      case 'engage': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await huntEngagement(acct, b.text)) })
+      case 'engage': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await huntEngagement(acct, b.text, b.mode === 'fresh' ? 'fresh' : 'big')) })
       case 'review': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await reviewGrowth(acct)) })
       case 'image': {
         if (!b.id) throw new Error('Missing draft')
         const style = (IMAGE_STYLES as string[]).includes(b.style ?? '') ? b.style as ImageStyle : 'photo'
         return NextResponse.json({ ok: true, ...(await createDraftImage(b.id, style, b.text)) })
       }
+      case 'news': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await refreshNews(acct)) })
       case 'generate': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await generateDrafts(acct, b.count ?? 8, b.inspired ?? null, { format: b.format, idea: b.idea })) })
       case 'scout': return NextResponse.json({ ok: true, ...(await runScout({ account: acct, handles: 20, perHandle: 5, force: true })) })
       case 'learn': if (!acct) throw new Error('Pick an account'); return NextResponse.json({ ok: true, ...(await learnTaste(acct, true)) })

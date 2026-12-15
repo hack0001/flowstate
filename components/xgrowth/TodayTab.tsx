@@ -21,6 +21,7 @@ export function TodayTab({ acct, drafts, watch, go }: { acct: XAcct; drafts: XDr
 
   const periods: { name: string; time: string; color: string; tasks: Task[] }[] = [
     { name: 'Morning', time: '15 min', color: C.amber, tasks: [
+      ...(acct.connected_at && !acct.pinned_tweet_id ? [{ id: 'pin', must: true, label: 'Get a pinned post live', detail: 'New visitors read your pinned post before deciding to follow. Write options in Setup, approve one, then pin it on X.', go: ['setup', 'Open Setup'] as [string, string] }] : []),
       { id: 'm1', must: true, label: 'Reply to 10 posts in the niche', detail: 'Add a sharp, genuine insight, not "great post". Your reply is shown to their audience, and this is the fastest way to grow. (Replies and likes have to be done by you: X bans automating them.)', go: ['engage', 'Open Engage (replies drafted)'], links: handles.map(h => ({ label: '@' + h.handle, url: 'https://x.com/' + h.handle })) },
       { id: 'm2', must: true, label: `Review the queue (${pending} waiting)`, detail: 'Approve, edit or reject the drafts. Every decision teaches it your taste.', go: ['queue', 'Open Queue'] },
       { id: 'm3', must: false, label: 'Quote-tweet one strong post with your take', detail: 'Pick a scouted tweet and press Quote it. The best reach format.', go: ['scout', 'Open Scout'] },

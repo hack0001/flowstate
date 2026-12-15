@@ -13,6 +13,7 @@ const flag = (ok: boolean | undefined, label: string) => <div style={{ fontSize:
 export function SetupTab({ acct, taste, status, reload }: { acct: XAcct; taste: { profile: string; based_on: number; updated_at: string } | null; status: XStatus; reload: () => void }) {
   const [voice, setVoice] = useState(acct.voice)
   const [pillars, setPillars] = useState(acct.pillars)
+  const [news, setNews] = useState(acct.news_queries ?? '')
   const [times, setTimes] = useState((acct.post_times ?? []).join(', '))
   const [msg, setMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -25,7 +26,7 @@ export function SetupTab({ acct, taste, status, reload }: { acct: XAcct; taste: 
   async function saveAll() {
     const t = times.split(/[,\s]+/).filter(Boolean)
     if (t.some(x => !/^([01]?\d|2[0-3]):[0-5]\d$/.test(x))) { setMsg('Times must look like 08:00, 12:30'); return }
-    await save({ voice, pillars, post_times: t.map(x => x.padStart(5, '0')) })
+    await save({ voice, pillars, news_queries: news.trim() || null, post_times: t.map(x => x.padStart(5, '0')) })
   }
   const [diag, setDiag] = useState<string | null>(null)
   async function check() {
@@ -58,6 +59,14 @@ export function SetupTab({ acct, taste, status, reload }: { acct: XAcct; taste: 
       <textarea value={voice} onChange={e => setVoice(e.target.value)} rows={4} style={area} />
       {h('CONTENT PILLARS (TOPICS TO POST ABOUT)')}
       <textarea value={pillars} onChange={e => setPillars(e.target.value)} rows={4} style={area} />
+      {h('NEWS TOPICS TO WATCH (ONE PER LINE)')}
+      <textarea value={news} onChange={e => setNews(e.target.value)} rows={5} style={area} placeholder="What should the news search look for in this niche?" />
+      {h('PINNED POST')}
+      <div style={{ padding: '0.7rem', background: C.card, border: '1px solid ' + C.border, borderRadius: '0.7rem' }}>
+        <div style={{ fontSize: '0.82rem', color: acct.pinned_tweet_id ? C.green : C.amber, marginBottom: '0.4rem' }}>{acct.pinned_tweet_id ? '✓ A post is pinned' + (acct.handle ? ' · ' : '') : '⚠ No pinned post yet. This is what new visitors read before they follow.'}{acct.pinned_tweet_id && acct.handle && <a href={`https://x.com/${acct.handle}/status/${acct.pinned_tweet_id}`} target="_blank" rel="noopener noreferrer" style={{ color: C.cyan }}>View</a>}</div>
+        <button onClick={async () => { setMsg(null); const r = await xRun({ action: 'generate', account: acct.key, count: 3, format: 'pinned' }); if (r.error) setMsg(r.error); else { setMsg('Saved 3 pinned-post options to the Queue. Approve one, then pin it on X (tap the three dots, Pin to your profile). X does not let apps pin for you.'); reload() } }} style={btn()}>Write pinned post options</button>
+        <div style={{ fontSize: '0.72rem', color: C.muted, marginTop: '0.4rem' }}>Also check your bio, banner and profile link say who the account is for and what they get.</div>
+      </div>
       {h('POST TIMES (UK TIME, COMMA SEPARATED)')}
       <input value={times} onChange={e => setTimes(e.target.value)} style={{ ...area, resize: 'none' }} />
       <p style={{ fontSize: '0.72rem', color: C.muted, margin: '0.3rem 0 0' }}>Posting runs at 08:00, 12:00, 17:00 and 20:00 UK. Approved tweets take the next free time you list here, and go out at the nearest of those runs.</p>

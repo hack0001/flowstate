@@ -22,7 +22,7 @@ export async function GET(req: NextRequest) {
   await step('scout', () => runScout({ handles: 5, perHandle: 5 }))
   if (new Date().getUTCDay() === 1) await step('discover', async () => { const r: Record<string, unknown> = {}; for (const k of ACCOUNT_KEYS) if ((await connectedAccounts(k)).length) r[k] = await discoverTweets(k).catch(e => ({ error: String(e) })); return r })   // Mondays only
   if (new Date().getUTCDay() === 1) await step('plan', async () => { const r: Record<string, unknown> = {}; for (const k of ACCOUNT_KEYS) r[k] = await generatePlan(k).catch(e => ({ error: String(e) })); return r })
-  if (new Date().getUTCDay() === 1) await step('drafts', () => weeklyDrafts(8))   // fresh drafts to review, Mondays only
+  if ([1, 3, 5].includes(new Date().getUTCDay())) await step('drafts', () => weeklyDrafts(6))   // fresh, news-led drafts to review: Mon, Wed, Fri
   await step('learn', async () => { const r: Record<string, unknown> = {}; for (const k of ACCOUNT_KEYS) if ((await connectedAccounts(k)).length) r[k] = await learnTaste(k).catch(e => ({ error: String(e) })); return r })
   const bad = Object.values(out).some(v => v && typeof v === 'object' && 'error' in (v as object))
   await createSupabaseServiceClient().from('notify_log').insert({ mode: 'x-daily', ok: !bad, detail: JSON.stringify(out).slice(0, 380) })

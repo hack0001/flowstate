@@ -4,11 +4,23 @@ import { createSupabaseServiceClient } from '@/lib/supabaseServer'
 export type XAccount = {
   key: string; name: string; handle: string | null; x_user_id: string | null; voice: string; pillars: string
   posting_enabled: boolean; post_times: string[]; followers: number | null; following: number | null; connected_at: string | null
+  news_queries?: string | null; pinned_tweet_id?: string | null
 }
 export const ACCOUNT_KEYS = ['soundmoney', 'wealthmack', 'derivativemedia'] as const
 export const X_MODEL = () => process.env.X_MODEL?.trim() || 'claude-sonnet-5-5'
 
 /** One Claude call (server side; the Anthropic key never reaches the browser). Returns the text. */
+/** Claude with Anthropic's built-in web search, for current news. Needs web search enabled for the API key's organisation. */
+export async function claudeSearch(system: string, user: string, maxTokens = 3000, maxSearches = 4, model = X_MODEL()): Promise<string> {
+  const res = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY ?? '', 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model, max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }], tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: maxSearches }] }),
+  })
+  const j = await res.json() as { content?: { type: string; text?: string }[]; error?: { message?: string } }
+  if (!res.ok) throw new Error('Claude web search: ' + (j.error?.message ?? res.status) + (res.status === 400 || res.status === 403 ? ' (turn on web search for your API key at console.anthropic.com, Settings)' : ''))
+  return (j.content ?? []).filter(b => b.type === 'text').map(b => b.text).join('')
+}
 export async function claudeText(system: string, user: string, maxTokens = 3000, model = X_MODEL()): Promise<string> {
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',

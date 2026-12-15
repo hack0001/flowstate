@@ -62,10 +62,10 @@ async function call<T>(accountKey: string, path: string, init: RequestInit = {})
 }
 
 export type XMetrics = { like_count: number; retweet_count: number; reply_count: number; quote_count: number; impression_count?: number }
-export type XUser = { id: string; username: string; name?: string; public_metrics?: { followers_count: number; following_count: number; tweet_count: number } }
+export type XUser = { id: string; username: string; name?: string; pinned_tweet_id?: string; public_metrics?: { followers_count: number; following_count: number; tweet_count: number } }
 export type XTweet = { id: string; text: string; created_at?: string; public_metrics?: XMetrics; attachments?: { media_keys?: string[] } }
 
-export const getMe = (k: string) => call<{ data: XUser }>(k, '/users/me?user.fields=public_metrics')
+export const getMe = (k: string) => call<{ data: XUser }>(k, '/users/me?user.fields=public_metrics,pinned_tweet_id')
 export const getUserByHandle = (k: string, handle: string) => call<{ data?: XUser }>(k, '/users/by/username/' + encodeURIComponent(handle.replace(/^@/, '')) + '?user.fields=public_metrics')
 export const getUserTweets = (k: string, userId: string, max = 5) =>
   call<{ data?: XTweet[] }>(k, `/users/${userId}/tweets?max_results=${Math.max(5, Math.min(100, max))}&exclude=replies,retweets&tweet.fields=public_metrics,created_at,attachments`)

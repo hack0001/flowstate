@@ -5,7 +5,7 @@ import { Spinner } from '@/components/Spinner'
 import { ImagePanel } from '@/components/xgrowth/ImagePanel'
 import { type XAcct, type XDraft, type XScouted, xRun, ukTime, draftFull } from '@/lib/xTypes'
 
-export const FORMATS: [string, string][] = [['mixed', 'Mixed'], ['hot take', 'Hot takes'], ['stat hook', 'Stat hooks'], ['funny', 'Funny'], ['meme', 'Meme captions'], ['explainer', 'Explainers'], ['news reaction', 'News reactions'], ['thread', 'Threads']]
+export const FORMATS: [string, string][] = [['mixed', 'Mixed'], ['hot take', 'Hot takes'], ['stat hook', 'Stat hooks'], ['funny', 'Funny'], ['meme', 'Meme captions'], ['explainer', 'Explainers'], ['news reaction', 'News reactions'], ['pinned', 'Pinned post'], ['thread', 'Threads']]
 
 const REASONS = ['Too generic', 'Off-brand', 'Wrong tone', 'Too salesy', 'Inaccurate', 'Boring', 'Already said']
 const btn = (on = false, color: string = C.cyan): React.CSSProperties => ({ padding: '0.4rem 0.75rem', borderRadius: '0.5rem', border: '1px solid ' + (on ? color : C.border), background: on ? color + '22' : C.card, color: on ? color : C.text, fontFamily: 'inherit', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' })
@@ -31,6 +31,8 @@ function DraftCard({ d, acct, scouted, reload, setMsg }: { d: XDraft; acct: XAcc
       <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap', margin: '0.4rem 0' }}>
         <span style={{ fontSize: '0.7rem', color: over ? C.red : C.muted }}>{parts.length > 1 ? 'longest tweet ' + longest : text.length}/280</span>
         {parts.length > 1 && <span style={{ fontSize: '0.68rem', padding: '0.05rem 0.45rem', borderRadius: '0.7rem', border: '1px solid ' + C.purple + '88', color: C.purple }}>thread · {parts.length} tweets (separate with a line of ---)</span>}
+        {d.format === 'pinned' && <span style={{ fontSize: '0.68rem', padding: '0.05rem 0.45rem', borderRadius: '0.7rem', border: '1px solid ' + C.green + '88', color: C.green }}>📌 pinned-post option</span>}
+        {d.news_title && <span title={d.news_title} style={{ fontSize: '0.68rem', padding: '0.05rem 0.45rem', borderRadius: '0.7rem', border: '1px solid ' + C.amber + '88', color: C.amber }}>📰 {d.news_title.slice(0, 50)}</span>}
         {d.quote_tweet_id && <span style={{ fontSize: '0.68rem', padding: '0.05rem 0.45rem', borderRadius: '0.7rem', border: '1px solid ' + C.amber + '88', color: C.amber }}>quote-tweet{src ? ' of @' + src.author : ''}</span>}
         {d.topic && <span style={{ fontSize: '0.68rem', padding: '0.05rem 0.45rem', borderRadius: '0.7rem', border: '1px solid ' + C.border, color: C.sec }}>{d.topic}</span>}
         {d.format && <span style={{ fontSize: '0.68rem', padding: '0.05rem 0.45rem', borderRadius: '0.7rem', border: '1px solid ' + C.border, color: C.sec }}>{d.format}</span>}
@@ -81,9 +83,9 @@ export function QueueTab({ acct, drafts, scouted, reload }: { acct: XAcct; draft
       <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
         <button onClick={generate} disabled={gen} style={{ padding: '0.55rem 1.1rem', background: C.cyan, border: 'none', borderRadius: '0.6rem', color: '#001', fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', fontSize: '0.84rem', opacity: gen ? 0.6 : 1 }}>{gen ? 'Writing…' : '✨ Generate ideas'}</button>
         <select value={count} onChange={e => setCount(Number(e.target.value))} style={{ background: C.surface, color: C.text, border: '1px solid ' + C.border, borderRadius: '0.5rem', padding: '0.45rem', fontFamily: 'inherit' }}>
-          {(format === 'thread' ? [1, 2, 3, 4] : [4, 8, 12]).map(n => <option key={n} value={n}>{n} {format === 'thread' ? 'threads' : 'tweets'}</option>)}
+          {(format === 'thread' ? [1, 2, 3, 4] : format === 'pinned' ? [1, 2, 3] : [4, 8, 12]).map(n => <option key={n} value={n}>{n} {format === 'thread' ? 'threads' : format === 'pinned' ? 'options' : 'tweets'}</option>)}
         </select>
-        <select value={format} onChange={e => { setFormat(e.target.value); setCount(e.target.value === 'thread' ? 2 : 8) }} style={{ background: C.surface, color: C.text, border: '1px solid ' + C.border, borderRadius: '0.5rem', padding: '0.45rem', fontFamily: 'inherit' }}>
+        <select value={format} onChange={e => { setFormat(e.target.value); setCount(e.target.value === 'thread' ? 2 : e.target.value === 'pinned' ? 3 : 8) }} style={{ background: C.surface, color: C.text, border: '1px solid ' + C.border, borderRadius: '0.5rem', padding: '0.45rem', fontFamily: 'inherit' }}>
           {FORMATS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
         </select>
         <span style={{ fontSize: '0.74rem', color: C.muted }}>Uses your approvals, rejections, edits and scouted tweets.</span>
@@ -111,6 +113,7 @@ export function QueueTab({ acct, drafts, scouted, reload }: { acct: XAcct; draft
         <div key={d.id} style={{ display: 'flex', gap: '0.7rem', alignItems: 'flex-start', padding: '0.5rem 0.7rem', borderBottom: '1px solid ' + C.border + '66', opacity: d.status === 'posted' ? 0.8 : 1 }}>
           <span style={{ minWidth: '4.5rem', fontSize: '0.7rem', fontWeight: 800, color: d.status === 'posted' ? C.green : C.red }}>{d.status === 'posted' ? 'POSTED' : 'FAILED'}</span>
           <span style={{ flex: 1, fontSize: '0.8rem', color: C.sec, overflowWrap: 'anywhere' }}>{d.text}{d.error && <span style={{ display: 'block', color: C.red, fontSize: '0.72rem' }}>{d.error}</span>}</span>
+          {d.status === 'posted' && d.format === 'pinned' && <span style={{ fontSize: '0.72rem', color: C.green }}>Now pin it: open it on X, tap ⋯ then Pin to your profile</span>}
           {d.status === 'posted' && d.tweet_id && acct.handle && <a href={`https://x.com/${acct.handle}/status/${d.tweet_id}`} target="_blank" rel="noopener noreferrer" style={{ fontSize: '0.72rem', color: C.cyan }}>View</a>}
           {d.status === 'failed' && <button onClick={async () => { const r = await xRun({ action: 'postnow', id: d.id }); if (r.error) setMsg(r.error); reload() }} style={btn()}>Retry</button>}
         </div>
